@@ -18,6 +18,7 @@ The mockup demonstrates interaction and appearance; it does not establish that e
 ## 2. Core principles
 
 - **Canvas first:** preserve drawing space with compact, collapsible controls.
+- **Functionality first:** the editor shows no branding; the app's identity belongs to the opening splash.
 - **Tablet first:** primary tasks MUST work with touch and stylus, without hover, right-click or a keyboard.
 - **Modular workspace:** panels can float, collapse and dock; their state survives rearrangement.
 - **Direct essentials:** keep Menu, Undo, Redo, Save, view Flip and Export accessible.
@@ -76,7 +77,7 @@ Blur and transparency MUST NOT make labels unreadable over artwork. Use an opaqu
 | --- | --- | --- |
 | Artwork canvas | Central, largest available area | Finite artboard or infinite drawing surface |
 | Essential actions | Compact top bar | Menu at far left; Undo, Redo, Save, Flip and Export grouped beside it |
-| Branding | Right end of top bar | Can reduce or hide on narrow screens |
+| Branding | Opening splash only | None in the editor: functionality first |
 | Rotary tool dial | Cropped into the lower-left corner | Rotation selects the tool beneath a fixed active sight |
 | Tool readout | Immediately beside the dial | Active tool name, relevant value and quick adjustment |
 | Layers | Floating upper-right panel | Ordered cards with controls directly on each card |
@@ -275,7 +276,7 @@ Keep controls reachable after window resize, orientation changes and undocking. 
 ## 11. Responsive behaviour and feedback
 
 - Landscape is the reference layout; portrait and narrow layouts retain the same interaction model.
-- Reduce decorative branding and redundant visible labels before removing essential actions.
+- Reduce redundant visible labels before removing essential actions; the editor carries no branding.
 - Constrain panel widths to the viewport and scroll panel contents when needed.
 - Reflow recent files and document fields on narrow screens; keep dialogs scrollable.
 - Reposition popovers to avoid clipping. Maintain usable targets rather than simply shrinking the entire interface.
