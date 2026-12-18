@@ -84,6 +84,7 @@ EXTEMPORECREARE
 |   |-- Ex-Tempore-Creare_UI_Mockup_v10.html
 |   |-- classes.md
 |   |-- featurelist.md
+|   |-- inkmodel.md
 |   |-- filestructure.md
 |   |-- planned.md
 |   |-- resume.md

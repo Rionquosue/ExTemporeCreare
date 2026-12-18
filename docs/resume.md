@@ -60,6 +60,8 @@ The full feature set is in `docs/featurelist.md`. Beyond the start screen, none 
 
 ## Waiting on the owner
 
+0. **Ink diffusion model** (`docs/inkmodel.md`): written from Curtis 1997, Wang and Rokne 2007, Chu and Tai 2005 (MoXi) and Deegan 1997; the owner reviews it before it is built into the Brush and tested by replaying the calligraphy video's strokes at 2000 × 2000. The replay harness and recovered strokes are in the session scratchpad, not the repository.
+
 1. **Docked panels and the toolbar:** with the dial docked as a toolbar on the left or right, the panels docked in the top corners can overlap it. Should they shift inward?
 2. **`uistandards.md` §6.1:** it still says tapping an inactive tool must not select it, which now applies only to the rotary dial (the toolbar uses tap to choose). Add the toolbar mode to §6.1?
 3. **Settings screens:** layer styles and filter layers apply with default values; there are no settings screens for them yet.
