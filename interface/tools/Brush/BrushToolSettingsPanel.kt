@@ -5,8 +5,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import com.extemporecreare.app.components.engine.EngineBridge
 import com.extemporecreare.app.components.tools.ToolResult
+import com.extemporecreare.app.tools.brush.BrushPresets
 import com.extemporecreare.app.tools.brush.BrushTool
 import com.extemporecreare.app.tools.brush.BrushToolSettings
 import com.extemporecreare.app.ui.tools.SettingChoice
@@ -16,7 +18,8 @@ import com.extemporecreare.app.ui.tools.SettingSwitch
 import com.extemporecreare.app.ui.tools.ToolSettingsWindow
 
 /**
- * The raster Brush tool's settings window: size (screen pixels, or the locked canvas's pixels),
+ * The raster Brush tool's settings window: the built-in presets ([BrushPresets]: choosing one gives
+ * the Brush all its settings; the one the settings match shows chosen), size (screen pixels, or the locked canvas's pixels),
  * hardness, spacing, flow, opacity, pressure sizing, and the Lock canvas toggle; then the ink
  * settings: Dynamics (speed, taper, streamline, pressure on flow and opacity), Tip (round or
  * bristle, what turns it, angle, roundness), Grain (none or paper, scale, strength) and Ink
@@ -26,11 +29,18 @@ import com.extemporecreare.app.ui.tools.ToolSettingsWindow
 fun BrushToolSettingsPanel(tool: BrushTool, engine: EngineBridge, onResult: (ToolResult) -> Unit) {
     var s by remember { mutableStateOf(tool.settings) }
     var locked by remember { mutableStateOf(tool.locked != null) }
+    val context = LocalContext.current
+    val presets = remember { BrushPresets(context) }
     fun set(changed: BrushToolSettings) {
         s = changed
         onResult(tool.update(engine, changed))
     }
     ToolSettingsWindow(BrushTool.NAME) {
+        if (presets.all.isNotEmpty()) {
+            SettingChoice("Preset", presets.all.map { it.id to it.name }, presets.matching(s)?.id) { id ->
+                presets.all.firstOrNull { it.id == id }?.let { set(it.settings) }
+            }
+        }
         SettingSlider("Size", s.size, 0.5, 5000.0, "px", { set(s.copy(size = it)) }, curve = 3.0)
         SettingSlider("Hardness", s.hardness, 0.0, 100.0, "%", { set(s.copy(hardness = it)) }, whole = true)
         SettingSlider("Spacing", s.spacing, 1.0, 1000.0, "%", { set(s.copy(spacing = it)) }, curve = 2.0, whole = true)
@@ -72,4 +82,4 @@ fun BrushToolSettingsPanel(tool: BrushTool, engine: EngineBridge, onResult: (Too
 }
 
 // GLOSSARY
-// - BrushToolSettingsPanel(tool, engine, onResult): the raster Brush settings window, with the Lock canvas toggle and the ink settings (dynamics, tip, grain, ink).
+// - BrushToolSettingsPanel(tool, engine, onResult): the raster Brush settings window: presets, the Lock canvas toggle and the ink settings (dynamics, tip, grain, ink).

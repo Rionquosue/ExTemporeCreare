@@ -209,6 +209,7 @@ EXTEMPORECREARE
 |-- tools/
     |-- readme.md
     |-- Brush/
+    |   |-- BrushPresets.kt
     |   |-- BrushTool.kt
     |   |-- BrushToolSettings.kt
     |-- Crop/
@@ -249,6 +250,10 @@ EXTEMPORECREARE
             |-- gradients/
             |-- graphic-styles/
             |-- patterns/
+            |-- raster-brushes/
+            |   |-- index.json
+            |   |-- ink.json
+            |   |-- dry-ink.json
             |-- swatches/
             |-- symbols/
         |-- textures/

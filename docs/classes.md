@@ -103,6 +103,7 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 
 ## tools (dial tools)
 
+- `Brush/BrushPresets.kt`: `BrushPresets` (the raster Brush's built-in presets from the `presets/raster-brushes` assets: `all`, `matching`), `Preset`.
 - `Brush/BrushTool.kt`: `BrushTool` (live raster strokes into splotches; engine `hand` chosen, no input): `LiveStroke`, `live`, `locked`, `setLocked`, `livePixels`, `drawn`; `Brush/BrushToolSettings.kt`: `BrushToolSettings`.
 - `Marker/MarkerTool.kt`: `MarkerTool` (engine `paintbrush` / `blobBrush`; was the Brush tool); `Marker/MarkerToolSettings.kt`: `MarkerTip` (`ROUND`, `OVAL`, `CHISEL`), `TipOrientation` (`FIXED`, `TILT`, `ROTATION`, falling back to tilt without barrel rotation), `MarkerToolSettings`. `MarkerTool.TIP_BRUSH` is the document Calligraphic brush that draws the Paintbrush's oval and chisel tips.
 - `Pen/PenTool.kt`: `PenTool` (engine `pen`); `Pen/PenToolSettings.kt`: `PenToolSettings`.

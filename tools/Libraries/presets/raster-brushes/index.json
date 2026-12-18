@@ -1,0 +1,14 @@
+{
+  "presets": [
+    {
+      "file": "ink.json",
+      "id": "ink",
+      "name": "Ink"
+    },
+    {
+      "file": "dry-ink.json",
+      "id": "dry-ink",
+      "name": "Dry ink"
+    }
+  ]
+}
