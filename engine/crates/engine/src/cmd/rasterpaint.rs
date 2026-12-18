@@ -801,12 +801,19 @@ impl Stroke {
         }
         let (cw, ch) = (width.min(self.w - x), height.min(self.h - y));
         if let Some(sim) = &self.sim {
-            // Wet ink, with the held tail drawn plainly over it.
+            // Wet ink glazing what the layer already holds, with the held tail drawn plainly
+            // over it. Where the layer holds paint, the result is that paint darkened by the ink.
             let q = |v: f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
             for row in 0..ch {
                 for col in 0..cw {
                     let (px, py) = (x + col, y + row);
-                    let [r, g, b, a] = sim.rgba(px, py, self.brush.opacity);
+                    let [r, g, b, a] = match sim.transmittance(px, py, self.brush.opacity) {
+                        Some(t) => {
+                            let [r, g, b, a] = glaze(straight(self.base.get_pixel(px, py).0), t);
+                            [r * a, g * a, b * a, a]
+                        }
+                        None => [0.0; 4],
+                    };
                     let t = self.tail_cover.get((py as usize) * (self.w as usize) + px as usize).map_or(0.0, |v| f64::from(*v) * self.brush.opacity);
                     let (r, g, b, a) = (c[0] * t + r * (1.0 - t), c[1] * t + g * (1.0 - t), c[2] * t + b * (1.0 - t), t + a * (1.0 - t));
                     if a <= 0.0 {
@@ -853,18 +860,11 @@ impl Stroke {
                 let (x1, y1) = (x1.min(self.w), y1.min(self.h));
                 for py in y0..y1 {
                     for px in x0..x1 {
-                        let [r, g, b, a] = sim.rgba(px, py, self.brush.opacity);
-                        if a <= 0.0 {
-                            continue;
-                        }
+                        let Some(t) = sim.transmittance(px, py, self.brush.opacity) else { continue };
                         let p = self.base.get_pixel_mut(px, py);
-                        let da = f64::from(p[3]) / 255.0;
-                        let oa = a + da * (1.0 - a);
-                        for (k, v) in [r, g, b].into_iter().enumerate() {
-                            let dc = f64::from(p[k]) / 255.0;
-                            p[k] = ((v + dc * da * (1.0 - a)) / oa.max(1e-9) * 255.0).round().clamp(0.0, 255.0) as u8;
-                        }
-                        p[3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
+                        let [r, g, b, a] = glaze(straight(p.0), t);
+                        let q = |v: f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                        p.0 = [q(r), q(g), q(b), q(a)];
                     }
                 }
             }
@@ -1110,6 +1110,25 @@ mod tests {
     }
 }
 
+/// A straight-alpha RGBA pixel as 0..1.
+fn straight(p: [u8; 4]) -> [f64; 4] {
+    p.map(|v| f64::from(v) / 255.0)
+}
+
+/// Transparent ink letting through `t` per channel over the straight-alpha pixel `base` → the
+/// straight-alpha result: over white it shows the base (over white) times `t`, so ink over ink
+/// darkens and ink over nothing shows the ink alone (`docs/inkmodel.md` §9).
+fn glaze(base: [f64; 4], t: [f64; 3]) -> [f64; 4] {
+    let da = base[3];
+    let m = t[0].min(t[1]).min(t[2]);
+    let oa = (1.0 - m) + da * m;
+    if oa <= 1e-9 {
+        return [0.0; 4];
+    }
+    let c = |k: usize| (((base[k] * da + 1.0 - da) * t[k] - (1.0 - oa)) / oa).clamp(0.0, 1.0);
+    [c(0), c(1), c(2), oa]
+}
+
 // GLOSSARY
 // - `BLOCK_KEY_PREFIX`: the image key prefix of a splotch, "paint-block-".
 // - `MAX_SIDE`, `MAX_PIXELS`: the largest a splotch may grow (16 384 px a side, 64 Mi pixels).
@@ -1119,6 +1138,7 @@ mod tests {
 // - `specs`: the `paint.stroke` command.
 // - `DEFAULT_SAMPLE_MS`: the time between pen samples without times, 8 ms. `FAST_SPEED`: a fast pen, 2.5 screen px a ms.
 // - `BRISTLES`: a dry brush's bristles, 24. `GRAIN_POINTS`: a grain pixel at 100 %, 0.5 pt. `TAPER_MIN`: the thinnest a taper leaves a dab, 5 %.
+// - `straight`, `glaze`: a pixel as 0..1; transparent ink multiplying what the layer holds (glazing).
 // - `inkmaps`: the built-in bristle tip and paper grain. `inkflow`: wet ink on absorbent paper (`InkParams`, `InkSim`). `SETTLE_STEPS`: the most steps wet ink runs to settle on release, 6000.
 // - `Brush`: a stroke's size, hardness, spacing, flow, opacity, pressure sizing and colour, and its ink settings (speed, taper, streamline, pressure flow and opacity, tip, grain, dryness, wet edges).
 // - `Tip`: round or bristle. `AngleFrom`: what turns the tip (fixed, direction, tilt).

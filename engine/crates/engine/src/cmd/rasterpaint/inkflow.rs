@@ -142,11 +142,11 @@ impl Constants {
             aniso,
             pin: 0.05 + 0.35 * f(p.feathering),
             give: 0.02,
-            beta: 0.002 + 0.08 * f(p.fixing),
-            beta_s: 0.004 + 0.06 * f(p.fixing),
+            beta: 0.0005 + 0.012 * f(p.fixing),
+            beta_s: 0.001 + 0.01 * f(p.fixing),
             gamma: f(p.granulation),
             eps: 0.0002 + 0.003 * f(p.drying),
-            eta: 4.0 * f(p.dark_edge),
+            eta: 16.0 * f(p.dark_edge),
             surface: 2.0,
             tooth: 0.6 * f(p.granulation),
             blur: 6,
@@ -307,7 +307,7 @@ impl InkSim {
             return;
         }
         let per_cell = 1.0 / (self.b * self.b) as f32;
-        let water = self.p.load as f32 * 0.9 * f * ink * per_cell;
+        let water = self.p.load as f32 * 2.0 * f * ink * per_cell;
         self.water[i] += water;
         self.sus[i] += water * self.p.density as f32 * 1.6;
         self.wet[i] = 1;
@@ -499,13 +499,21 @@ impl InkSim {
                 }
             }
         }
-        let mut active: Option<[i64; 4]> = None;
         for y in ry0..ry1 {
             for x in rx0..rx1 {
                 let i = (y * w + x) as usize;
                 let l = local(x, y);
                 self.sat[i] = (self.sat[i] + ds[l]).max(0.0);
                 self.flow[i] = (self.flow[i] + dq[l]).max(0.0);
+            }
+        }
+        if k.eta > 0.0 {
+            self.edge_flow(rx0, ry0, rx1, ry1);
+        }
+        let mut active: Option<[i64; 4]> = None;
+        for y in ry0..ry1 {
+            for x in rx0..rx1 {
+                let i = (y * w + x) as usize;
                 if self.wet[i] == 0 && self.sat[i] <= 0.0 && self.water[i] <= 0.0 {
                     continue;
                 }
@@ -517,8 +525,8 @@ impl InkSim {
                 let settle = (k.beta_s * self.sus[i] * (1.0 - k.gamma * p.h)).max(0.0).min(self.sus[i]);
                 self.sus[i] -= settle;
                 self.dep[i] += fix + settle;
-                // §7 Evaporation, fastest near the wet area's edge (Deegan; Curtis eq. 3).
-                let e = k.eps * (1.0 + k.eta * (1.0 - self.near[i]));
+                // §7 Evaporation; the edge's extra share is drawn from inside (`edge_flow`).
+                let e = k.eps;
                 let from_surface = self.water[i].min(e);
                 self.water[i] -= from_surface;
                 self.sat[i] = (self.sat[i] - (e - from_surface)).max(0.0);
@@ -542,6 +550,52 @@ impl InkSim {
         }
         self.active = active;
         self.mark([rx0, ry0, rx1, ry1]);
+    }
+
+    /// §7 The dark edge (Deegan et al. 1997): evaporation is fastest at the wet area's edge,
+    /// and while the edge is held, water flows out from inside to replace it, carrying its
+    /// pigment, which is left at the edge. Each wet cell near the edge evaporates
+    /// ε·η·(1 − M̃) more, taken from its most inward wet neighbour with that neighbour's pigment.
+    fn edge_flow(&mut self, rx0: i64, ry0: i64, rx1: i64, ry1: i64) {
+        let k = self.k;
+        let w = self.w;
+        for y in ry0..ry1 {
+            for x in rx0..rx1 {
+                let i = (y * w + x) as usize;
+                if self.water[i] + self.sat[i] <= DRY || self.near[i] >= 1.0 {
+                    continue;
+                }
+                let extra = k.eps * k.eta * (1.0 - self.near[i]);
+                // The most inward wet neighbour.
+                let mut from: Option<usize> = None;
+                for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx < 0 || ny < 0 || nx >= w || ny >= self.h {
+                        continue;
+                    }
+                    let j = (ny * w + nx) as usize;
+                    if self.near[j] > self.near[i] && self.water[j] + self.sat[j] > DRY && from.is_none_or(|f| self.near[j] > self.near[f]) {
+                        from = Some(j);
+                    }
+                }
+                let Some(j) = from else { continue };
+                // From the surface water first, then the pores, with the pigment each carries.
+                let a = extra.min(self.water[j]);
+                if a > 0.0 {
+                    let g = self.sus[j] * a / self.water[j];
+                    self.water[j] -= a;
+                    self.sus[j] -= g;
+                    self.sus[i] += g;
+                }
+                let b = (extra - a).min(self.sat[j]);
+                if b > 0.0 {
+                    let g = self.flow[j] * b / self.sat[j];
+                    self.sat[j] -= b;
+                    self.flow[j] -= g;
+                    self.flow[i] += g;
+                }
+            }
+        }
     }
 
     /// The wet area blurred over about [`Constants::blur`] cells (two box blurs): 1 deep inside
@@ -616,21 +670,15 @@ impl InkSim {
         top + (bottom - top) * ty
     }
 
-    /// The ink at splotch pixel (`x`, `y`) as premultiplied RGBA 0..1 at `opacity`: over white it
-    /// shows the ink's transmittance e^{-k x} per channel (`docs/inkmodel.md` §9, a transparent ink).
-    pub fn rgba(&self, x: u32, y: u32, opacity: f64) -> [f64; 4] {
+    /// What the ink at splotch pixel (`x`, `y`) lets through per channel at `opacity`,
+    /// 1 − opacity·(1 − e^{-k x}): a transparent ink multiplies what is under it (§9), so ink
+    /// over ink darkens (glazing). None where there is no ink.
+    pub fn transmittance(&self, x: u32, y: u32, opacity: f64) -> Option<[f64; 3]> {
         let pig = f64::from(self.pigment_at(x, y));
-        if pig <= 1e-5 {
-            return [0.0; 4];
+        if pig <= 1e-5 || opacity <= 0.0 {
+            return None;
         }
-        let t: [f64; 3] = self.k.absorb_k.map(|k| (-f64::from(k) * pig).exp());
-        let m = t[0].min(t[1]).min(t[2]);
-        let a = (1.0 - m) * opacity;
-        if a <= 0.0 {
-            return [0.0; 4];
-        }
-        // Premultiplied colour: over white, colour + (1 − a) = t per channel.
-        [(t[0] - m) * opacity, (t[1] - m) * opacity, (t[2] - m) * opacity, a]
+        Some(self.k.absorb_k.map(|k| 1.0 - opacity * (1.0 - (-f64::from(k) * pig).exp())))
     }
 
     /// The splotch pixels the ink covers (x0, y0, x1, y1), if any.
@@ -693,12 +741,20 @@ mod tests {
     fn the_edge_is_darker_than_the_middle_with_a_dark_edge() {
         let dark = disc(InkParams { dark_edge: 1.0, spread: 0.3, ..params() });
         let plain = disc(InkParams { dark_edge: 0.0, spread: 0.3, ..params() });
+        // The rim forms where the wet front stopped: the most pigment out to 12 px past the disc,
+        // against the mean in its middle.
         let ratio = |s: &InkSim| {
-            let rim = (0..360).step_by(15).map(|a| {
+            let rim = (0..360).step_by(10).map(|a| {
                 let a = f64::from(a).to_radians();
-                s.pigment_at((100.0 + 19.0 * a.cos()) as u32, (100.0 + 19.0 * a.sin()) as u32)
-            }).fold(0f32, f32::max);
-            rim / s.pigment_at(100, 100).max(1e-6)
+                (16..32).map(|r| s.pigment_at((100.0 + f64::from(r) * a.cos()) as u32, (100.0 + f64::from(r) * a.sin()) as u32)).fold(0f32, f32::max)
+            }).sum::<f32>() / 36.0;
+            let mut mid = 0f32;
+            for y in 92..108u32 {
+                for x in 92..108u32 {
+                    mid += s.pigment_at(x, y);
+                }
+            }
+            rim / (mid / 256.0).max(1e-6)
         };
         assert!(ratio(&dark) > ratio(&plain) * 1.1, "the rim gathers pigment: {} vs {}", ratio(&dark), ratio(&plain));
     }
@@ -708,8 +764,7 @@ mod tests {
         let mut sim = InkSim::new(InkParams { color: [0.2, 0.5, 0.1], ..params() }, 10, 10, Affine::IDENTITY, 1.0);
         sim.reach(0, 0, 10, 10);
         sim.dep[((5 - sim.y0) * sim.w + (5 - sim.x0)) as usize] = FULL as f32;
-        let [r, g, b, a] = sim.rgba(5, 5, 1.0);
-        let over_white = [r + 1.0 - a, g + 1.0 - a, b + 1.0 - a];
+        let over_white = sim.transmittance(5, 5, 1.0).unwrap();
         assert!((over_white[0] - 0.2).abs() < 0.02 && (over_white[1] - 0.5).abs() < 0.02 && (over_white[2] - 0.1).abs() < 0.02, "{over_white:?}");
     }
 }
@@ -724,4 +779,5 @@ mod tests {
 // - `InkSim::new`: wet ink for a splotch. `paper_at`: the paper at a cell, fixed to the document. `ensure`, `reach`: hold the cells round some pixels.
 // - `deposit`: a dab lays water and pigment. `mark`, `take_changed`: cells changed for the canvas. `is_dry`, `advance`, `settle`: time passing, and running until dry.
 // - `step`: one step: absorption, Darcy flow with pinning, pigment carried, fixing, evaporation with the dark edge, drying.
-// - `blur_wet`: the wet area blurred (the edge's distance). `pigment_at`: pigment at a pixel. `rgba`: the ink's colour at a pixel. `bounds`: the pixels the grid covers.
+// - `edge_flow`: the dark edge, water drawn out to the edge to replace its faster evaporation, with its pigment (Deegan).
+// - `blur_wet`: the wet area blurred (the edge's distance). `pigment_at`: pigment at a pixel. `transmittance`: what the ink lets through (it multiplies what is under it) at a pixel. `bounds`: the pixels the grid covers.
