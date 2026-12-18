@@ -166,6 +166,17 @@ The paper (its capacity, fibre density and direction, tooth) is a property of th
 
 The model is tested by replaying the strokes of the calligraphy video the owner sent (`青梅`): the pen's path, timing and pressure recovered from the footage, at 2000 × 2000. The replay's ink is compared with the video's, by shape (intersection over union of the ink masks), density (mean luminance of the ink against the paper) and texture (its spread), with the settings of §10 set from what the video shows rather than searched for blindly.
 
+## 12. As built
+
+The model is built in `engine/crates/engine/src/cmd/rasterpaint/inkflow.rs`, used by the raster Brush when its Load (`inkLoad`) is above 0. Where the build differs from the sections above, and why:
+
+1. **Cells** are 1 document point (`FIBRE_POINTS`) or one splotch pixel when pixels are larger, and the grid holds only the region the stroke has reached plus a 48-cell margin, at most 2.5 million cells.
+2. **Granulation (§6)** is surface water draining into the paper's low spots, carrying its pigment there (Curtis's paper-slope term, 4.3), within the wet area: $F = k_s\,\gamma\,(h_g - h_r)\,w_g / L$. Levelling the water's own height across the stroke as well left rings at each dab's front, so the flow is driven by the tooth alone.
+3. **Conductivity (§5)** is linear in saturation, $D(\psi) = D_0\,\bar\psi$, scaled by the mean capacity of the two cells, rather than Brooks–Corey $\psi^3$: with $\psi^3$ the ink dried before it moved. Each exchange is capped by what the giver can give and the receiver can take, so the step can sit at six times the bound for the mean cell without the ink overshooting.
+4. **Colour (§9)** is the transparent-ink limit of Kubelka–Munk ($S \to 0$): over white, each channel shows $e^{-k x}$, with $k$ set so the full density $x = 1$ shows the brush colour. The ink is laid over the splotch as premultiplied colour and alpha that give exactly that over white.
+5. **Time:** 0.12 steps a millisecond. A stroke dries live after release for at most 4 s (`BrushTool.MAX_DRYING_MS`), then settles at once (at most 6000 steps) and is kept as one undo step. A new stroke, undo, redo, save or changing tool settles a drying stroke first. Strokes don't run into each other while wet; each settles before the next begins.
+6. **Settings → constants:** absorbency $\alpha = 0.02 + 0.4\,a$; spread $k_d = 6 \times 0.45 / \Sigma \cdot s$ ($\Sigma$ the sum of a cell's conductances at the most fibre density, anisotropy and capacity contrast); feathering: anisotropy $3f$, pin $0.05 + 0.35f$, fibre density spread $0.2 + 0.4f$; fixing $\beta = 0.002 + 0.08\,x$, $\beta_s = 0.004 + 0.06\,x$; drying $\varepsilon = 0.0002 + 0.003\,d$; dark edge $\eta = 4e$; granulation $\gamma$, tooth $0.6\gamma$; load: $0.9\,W$ water a fully covered pixel; pigment $1.6\,\chi$ per unit of water.
+
 ## References
 
 - Curtis, C. J., Anderson, S. E., Seims, J. E., Fleischer, K. W., Salesin, D. H. 1997. Computer-Generated Watercolor. *Proc. SIGGRAPH 97*, 421–430.

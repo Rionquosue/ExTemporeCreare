@@ -138,6 +138,12 @@ class EngineBridge : AutoCloseable {
     fun paintCancel(): String = nativePaintCancel(live())
 
     /**
+     * Let [ms] milliseconds pass for the live stroke's wet ink (Brush `inkLoad` above 0) → `{"ok":
+     * {"painted": [x, y, width, height] | null, "dry": bool}}`.
+     */
+    fun paintStep(ms: Double): String = nativePaintStep(live(), ms)
+
+    /**
      * Open the file copied to [tempPath] (its display name [name] gives the title and type) as a
      * document whose path is [uri] → the JSON answer. [EngineFiles] does the copying.
      */
@@ -223,6 +229,7 @@ class EngineBridge : AutoCloseable {
         @JvmStatic private external fun nativePaintPixels(handle: Long, x: Int, y: Int, width: Int, height: Int, out: ByteBuffer): Boolean
         @JvmStatic private external fun nativePaintEnd(handle: Long): String
         @JvmStatic private external fun nativePaintCancel(handle: Long): String
+        @JvmStatic private external fun nativePaintStep(handle: Long, ms: Double): String
         @JvmStatic private external fun nativeOpen(handle: Long, temp: String, name: String, uri: String): String
         @JvmStatic private external fun nativeSave(handle: Long, mode: String, params: String, tempDir: String): String
         @JvmStatic private external fun nativeSaveFinish(handle: Long, ok: Boolean, finalUri: String): String
@@ -264,7 +271,7 @@ class EngineBridge : AutoCloseable {
 // - layers(): the Layers panel's rows → JSON answer.
 // - thumbnail(id, size, out): a Layers panel row's thumbnail into a direct buffer.
 // - paintDefaults(), setPaintDefaults(valuesJson): the primary (stroke) and alternate (fill) colours → JSON answer.
-// - paintBegin, paintAdd, paintPixels, paintEnd, paintCancel: the Brush tool's live raster stroke into a splotch.
+// - paintBegin, paintAdd, paintPixels, paintStep, paintEnd, paintCancel: the Brush tool's live raster stroke into a splotch (paintStep: time for its wet ink).
 // - openCopied(tempPath, name, uri): open a file copied to a temporary file, with its URI as path.
 // - saveToTemp(mode, paramsJson, tempDir): write a save into temporary files and keep it pending.
 // - saveFinish(ok, finalUri): complete or drop the pending save; finalUri is where the file ended up.
@@ -274,4 +281,4 @@ class EngineBridge : AutoCloseable {
 // - setPresetsRoot(path): set the built-in presets folder.
 // - boardNew, boardRead, boardWrite, boardLinks, boardRelink, boardFindMissing: reference boards (.etcr) on file paths;
 //   read and write take the folder embedded images are kept in.
-// - nativeCreate, nativeDestroy, nativeSetPresetsRoot, nativeExecute, nativePointer, nativeSelectTool, nativeToolOptions, nativeSetToolOption, nativeState, nativeOverlays, nativeNewDocument, nativeView, nativeSetView, nativeLayers, nativePaintDefaults, nativeSetPaintDefaults, nativePaint*, nativeOpen, nativeSave, nativeSaveFinish, nativeValidate, nativeBoard*, nativeRender, nativeThumbnail: the JNI functions in engine/crates/bridge/src/jni_exports.rs.
+// - nativeCreate, nativeDestroy, nativeSetPresetsRoot, nativeExecute, nativePointer, nativeSelectTool, nativeToolOptions, nativeSetToolOption, nativeState, nativeOverlays, nativeNewDocument, nativeView, nativeSetView, nativeLayers, nativePaintDefaults, nativeSetPaintDefaults, nativePaint* (Begin, Add, Pixels, Step, End, Cancel), nativeOpen, nativeSave, nativeSaveFinish, nativeValidate, nativeBoard*, nativeRender, nativeThumbnail: the JNI functions in engine/crates/bridge/src/jni_exports.rs.

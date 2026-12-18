@@ -22,6 +22,10 @@
 //!   fixed to the canvas can thin its ink; with dryness the tip's bristles run out of ink along the
 //!   stroke, faster when quick and light, leaving white streaks; wet edges leave the stroke's edges
 //!   darker than its middle; and the pen's pressure can set each dab's flow and opacity.
+//! - Wet ink (`inkLoad` above 0, [`inkflow`], `docs/inkmodel.md`): each dab lays water and pigment
+//!   on the paper, which absorbs it, spreads it along its fibres, fixes the pigment, darkens the
+//!   edges as it dries and keeps the rest where it lands. Time moves it on ([`Stroke::add`],
+//!   [`Stroke::tick`]); on release it settles ([`Stroke::finish`]).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -33,7 +37,10 @@ use vectorcraft_geom::{Affine, Point, Rect};
 
 use super::{CommandSpec, Result, Session, bad, cmd, has_doc};
 
+mod inkflow;
 mod inkmaps;
+
+pub use inkflow::{InkParams, InkSim};
 
 /// The image key prefix that marks a splotch.
 pub const BLOCK_KEY_PREFIX: &str = "paint-block-";
@@ -71,13 +78,16 @@ const GRAIN_POINTS: f64 = 0.5;
 /// The thinnest a taper leaves a dab, as a share of its size.
 const TAPER_MIN: f64 = 0.05;
 
+/// The most steps wet ink runs to settle on release.
+const SETTLE_STEPS: u32 = 6000;
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
         "paint.stroke",
         "Brush Stroke",
         [],
         None,
-        "{points: [[x, y] | [x, y, pressure 0..1]…] (document points), view: {x, y, width, height} (the view's frame, document points), zoom: screen pixels per point (0.25–64 for a new splotch's resolution), locked?: id (the locked splotch: always painted, grown to take in the view), size: screen px (20; 0.5–5000, the dab's diameter; with locked: the splotch's pixels), hardness?: % (100), spacing?: % (25; 1–1000 of the dab's diameter), flow?: % (100; 1–100), opacity?: % (100; 1–100), pressureSize?: bool (true), color?: \"#rrggbb\" (default: the stroke colour, else the fill colour, else black), ink (all off by default): speedSize?: % (0–100, how much speed thins the dabs), speedFlow?: % (0–100, how much speed lowers their flow), taperIn?, taperOut?: screen px (0–2000, the lengths the stroke tapers over), streamline?: % (0–95, smoothing of the pen's path), pressureFlow?, pressureOpacity?: % (0–100, how much light pressure lowers each dab's flow and opacity), tip?: round|bristle, tipAngleFrom?: fixed|direction|tilt, tipAngle?: degrees, tipRoundness?: % (5–100), grain?: none|paper, grainScale?: % (10–1000), grainStrength?: % (0–100), dryness?: % (0–100, how fast the bristles run dry), wetEdges?: % (0–100)}; a point may also carry [x, y, pressure, time ms, tiltX, tiltY (degrees)] paint one whole stroke as the Brush tool does (begin, add, finish), one undo step → {id, created: bool, width, height}",
+        "{points: [[x, y] | [x, y, pressure 0..1]…] (document points), view: {x, y, width, height} (the view's frame, document points), zoom: screen pixels per point (0.25–64 for a new splotch's resolution), locked?: id (the locked splotch: always painted, grown to take in the view), size: screen px (20; 0.5–5000, the dab's diameter; with locked: the splotch's pixels), hardness?: % (100), spacing?: % (25; 1–1000 of the dab's diameter), flow?: % (100; 1–100), opacity?: % (100; 1–100), pressureSize?: bool (true), color?: \"#rrggbb\" (default: the stroke colour, else the fill colour, else black), ink (all off by default): speedSize?: % (0–100, how much speed thins the dabs), speedFlow?: % (0–100, how much speed lowers their flow), taperIn?, taperOut?: screen px (0–2000, the lengths the stroke tapers over), streamline?: % (0–95, smoothing of the pen's path), pressureFlow?, pressureOpacity?: % (0–100, how much light pressure lowers each dab's flow and opacity), tip?: round|bristle, tipAngleFrom?: fixed|direction|tilt, tipAngle?: degrees, tipRoundness?: % (5–100), grain?: none|paper, grainScale?: % (10–1000), grainStrength?: % (0–100), dryness?: % (0–100, how fast the bristles run dry), wetEdges?: % (0–100); wet ink: inkLoad?: % (0–100, 0 off: the water a dab lays), inkDensity?, absorbency?, spread?, feathering?, fixing?, granulation?, drying?, darkEdge?: % (docs/inkmodel.md)}; a point may also carry [x, y, pressure, time ms, tiltX, tiltY (degrees)] paint one whole stroke as the Brush tool does (begin, add, finish), one undo step → {id, created: bool, width, height}",
         has_doc,
         stroke_cmd
     )]
@@ -114,6 +124,8 @@ struct Brush {
     /// How fast the bristles run dry, and how dark the wet edges are.
     dryness: f64,
     wet_edges: f64,
+    /// Wet ink on absorbent paper, when on (`inkLoad` above 0).
+    ink: Option<InkParams>,
 }
 
 /// A dab's shape: round (soft by its hardness) or the bristle tip ([`inkmaps::bristle_tip`]).
@@ -154,6 +166,8 @@ struct Dab {
     ceiling: f64,
     along: f64,
     ink: Option<Vec<f32>>,
+    /// The brush's ink left when it was placed (1 without dryness), for wet ink.
+    left: f32,
 }
 
 /// A choice `key` of `p` among `names` (`default` when absent or null) → its index.
@@ -310,6 +324,9 @@ pub struct Stroke {
     /// A dry brush's ink left, 1 to 0, and each bristle's (the reserve it runs dry at, its strength).
     reserve: f64,
     bristles: Vec<(f64, f64)>,
+    /// The stroke's wet ink, with wet ink on, and the last sample's time (ms) it has moved on to.
+    sim: Option<InkSim>,
+    sim_time: Option<f64>,
 }
 
 /// Smoothstep of `t`, clamped to 0..1.
@@ -329,7 +346,7 @@ fn bristle_at(ink: &[f32], u: f64) -> f64 {
 
 /// Paint `dab` into `buf` (`w` × `h` splotch pixels placed by `xf`) at `scale` of its radius,
 /// building towards its opacity → the pixels touched (x0, y0, x1, y1).
-fn paint_dab(buf: &mut [f32], w: u32, h: u32, xf: Affine, b: &Brush, d: &Dab, scale: f64) -> Option<[u32; 4]> {
+fn paint_dab(buf: &mut [f32], w: u32, h: u32, xf: Affine, b: &Brush, d: &Dab, scale: f64, mut sim: Option<&mut InkSim>) -> Option<[u32; 4]> {
     let r = (d.r * scale).max(0.5);
     let c = d.c;
     let (bx0, by0) = ((c.x - r - 1.0).floor().max(0.0) as u32, (c.y - r - 1.0).floor().max(0.0) as u32);
@@ -342,6 +359,9 @@ fn paint_dab(buf: &mut [f32], w: u32, h: u32, xf: Affine, b: &Brush, d: &Dab, sc
     let tip = (b.tip == Tip::Bristle).then(inkmaps::bristle_tip);
     let grain = b.grain.map(|g| (inkmaps::paper_grain(), g));
     let roundness = b.roundness.max(0.05);
+    if let Some(sim) = sim.as_deref_mut() {
+        sim.reach(bx0, by0, bx1, by1);
+    }
     for y in by0..by1 {
         for x in bx0..bx1 {
             let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
@@ -375,7 +395,12 @@ fn paint_dab(buf: &mut [f32], w: u32, h: u32, xf: Affine, b: &Brush, d: &Dab, sc
             }
             let m = &mut buf[(y as usize) * (w as usize) + x as usize];
             if f64::from(*m) < target {
+                let before = *m;
                 *m += (v * (target - f64::from(*m))) as f32;
+                // Wet ink: the dab lays water and pigment where it covers more.
+                if let Some(sim) = sim.as_deref_mut() {
+                    sim.deposit(x, y, *m - before, d.left);
+                }
             }
         }
     }
@@ -421,7 +446,25 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         },
         dryness: number(p, "dryness", 0.0, (0.0, 100.0), C)? / 100.0,
         wet_edges: number(p, "wetEdges", 0.0, (0.0, 100.0), C)? / 100.0,
+        ink: None,
     };
+    let mut brush = brush;
+    let load = number(p, "inkLoad", 0.0, (0.0, 100.0), C)? / 100.0;
+    if load > 0.0 {
+        let pc = |k: &str, d: f64| number(p, k, d, (0.0, 100.0), C).map(|v| v / 100.0);
+        brush.ink = Some(InkParams {
+            load,
+            density: pc("inkDensity", 80.0)?,
+            absorbency: pc("absorbency", 50.0)?,
+            spread: pc("spread", 30.0)?,
+            feathering: pc("feathering", 40.0)?,
+            fixing: pc("fixing", 40.0)?,
+            granulation: pc("granulation", 30.0)?,
+            drying: pc("drying", 30.0)?,
+            dark_edge: pc("darkEdge", 30.0)?,
+            color: brush.color,
+        });
+    }
     // Each bristle runs dry at its own point and prints at its own strength.
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
     let mut next = || {
@@ -483,6 +526,7 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
     let xf = xf * Affine::translate((x0, y0));
     let size_scale = if locked.is_some() { 1.0 } else { resolution_of(xf) / zoom };
     let tail_cover = if brush.taper_out > 0.0 { vec![0.0; (w as usize) * (h as usize)] } else { Vec::new() };
+    let sim = brush.ink.clone().map(|ink| InkSim::new(ink, w, h, xf, resolution_of(xf)));
     Ok(Stroke {
         target,
         key,
@@ -507,6 +551,8 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         tilt: None,
         reserve: 1.0,
         bristles,
+        sim,
+        sim_time: None,
     })
 }
 
@@ -551,11 +597,11 @@ impl Stroke {
             self.reserve = (self.reserve - b.dryness * 0.0025 * step * (1.0 + 3.0 * fast) * (1.2 - pressure)).max(0.0);
             self.bristles.iter().map(|(dry_at, strength)| (((self.reserve - dry_at) / 0.12).clamp(0.0, 1.0) * strength) as f32).collect()
         });
-        let dab = Dab { c, r: r.max(0.5), angle, dir: self.dir, flow, ceiling, along: self.along, ink };
+        let dab = Dab { c, r: r.max(0.5), angle, dir: self.dir, flow, ceiling, along: self.along, ink, left: if b.dryness > 0.0 { self.reserve as f32 } else { 1.0 } };
         if b.taper_out > 0.0 {
             self.tail.push_back(dab);
         } else {
-            let painted = paint_dab(&mut self.cover, self.w, self.h, self.xf, &self.brush, &dab, 1.0);
+            let painted = paint_dab(&mut self.cover, self.w, self.h, self.xf, &self.brush, &dab, 1.0, self.sim.as_mut());
             self.painted = union(self.painted, painted);
         }
     }
@@ -617,9 +663,37 @@ impl Stroke {
             self.walk_to(at, s.pressure);
         }
         let changed = self.settle_tail(false);
+        // Wet ink moves on by the time the samples took.
+        let mut wet = None;
+        if let Some(sim) = self.sim.as_mut() {
+            let mut ms = 0.0;
+            for s in pts {
+                ms += match (s.time, self.sim_time) {
+                    (Some(t), Some(prev)) if t > prev => t - prev,
+                    (Some(_), Some(_)) => 0.0,
+                    _ => DEFAULT_SAMPLE_MS,
+                };
+                if s.time.is_some() {
+                    self.sim_time = s.time;
+                }
+            }
+            wet = sim.advance(ms);
+        }
         let now = union(self.painted, changed);
         self.painted = union(before, now);
-        self.widen(now).map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0])
+        union(self.widen(now), wet).map(|[x0, y0, x1, y1]| [x0, y0, x1.min(self.w) - x0, y1.min(self.h) - y0])
+    }
+
+    /// Let `ms` milliseconds pass for the stroke's wet ink → the splotch pixels it changed (x, y,
+    /// width, height), if any.
+    pub fn tick(&mut self, ms: f64) -> Option<[u32; 4]> {
+        let (w, h) = (self.w, self.h);
+        self.sim.as_mut()?.advance(ms).map(|[x0, y0, x1, y1]| [x0, y0, x1.min(w) - x0, y1.min(h) - y0])
+    }
+
+    /// Whether the stroke's ink is dry (always, without wet ink).
+    pub fn is_dry(&self) -> bool {
+        self.sim.as_ref().is_none_or(InkSim::is_dry)
     }
 
     /// Paint the tail: its dabs past the taper's length go into the stroke for good; the rest are
@@ -641,11 +715,11 @@ impl Stroke {
         while self.tail.front().is_some_and(|d| d.along < keep_from) {
             let d = self.tail.pop_front().expect("a dab");
             let scale = if end { ease((self.along - d.along) / self.brush.taper_out).max(TAPER_MIN) } else { 1.0 };
-            changed = union(changed, paint_dab(&mut self.cover, self.w, self.h, self.xf, &self.brush, &d, scale));
+            changed = union(changed, paint_dab(&mut self.cover, self.w, self.h, self.xf, &self.brush, &d, scale, self.sim.as_mut()));
         }
         let mut tail_box = None;
         for d in &self.tail {
-            tail_box = union(tail_box, paint_dab(&mut self.tail_cover, self.w, self.h, self.xf, &self.brush, d, 1.0));
+            tail_box = union(tail_box, paint_dab(&mut self.tail_cover, self.w, self.h, self.xf, &self.brush, d, 1.0, None));
         }
         self.tail_box = tail_box;
         union(changed, tail_box)
@@ -726,6 +800,24 @@ impl Stroke {
             return out;
         }
         let (cw, ch) = (width.min(self.w - x), height.min(self.h - y));
+        if let Some(sim) = &self.sim {
+            // Wet ink, with the held tail drawn plainly over it.
+            let q = |v: f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+            for row in 0..ch {
+                for col in 0..cw {
+                    let (px, py) = (x + col, y + row);
+                    let [r, g, b, a] = sim.rgba(px, py, self.brush.opacity);
+                    let t = self.tail_cover.get((py as usize) * (self.w as usize) + px as usize).map_or(0.0, |v| f64::from(*v) * self.brush.opacity);
+                    let (r, g, b, a) = (c[0] * t + r * (1.0 - t), c[1] * t + g * (1.0 - t), c[2] * t + b * (1.0 - t), t + a * (1.0 - t));
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let o = ((row as usize) * (width as usize) + col as usize) * 4;
+                    out[o..o + 4].copy_from_slice(&[q(r), q(g), q(b), q(a)]);
+                }
+            }
+            return out;
+        }
         let alphas = self.alphas(x, y, cw, ch);
         for row in 0..ch {
             for col in 0..cw {
@@ -754,7 +846,30 @@ impl Stroke {
         }
         let tail = self.settle_tail(true);
         self.painted = union(self.painted, tail);
-        let area = self.widen(self.painted);
+        // Wet ink settles (runs until dry) and is laid over the splotch as it shows.
+        if let Some(sim) = self.sim.as_mut() {
+            sim.settle(SETTLE_STEPS);
+            if let Some([x0, y0, x1, y1]) = sim.bounds() {
+                let (x1, y1) = (x1.min(self.w), y1.min(self.h));
+                for py in y0..y1 {
+                    for px in x0..x1 {
+                        let [r, g, b, a] = sim.rgba(px, py, self.brush.opacity);
+                        if a <= 0.0 {
+                            continue;
+                        }
+                        let p = self.base.get_pixel_mut(px, py);
+                        let da = f64::from(p[3]) / 255.0;
+                        let oa = a + da * (1.0 - a);
+                        for (k, v) in [r, g, b].into_iter().enumerate() {
+                            let dc = f64::from(p[k]) / 255.0;
+                            p[k] = ((v + dc * da * (1.0 - a)) / oa.max(1e-9) * 255.0).round().clamp(0.0, 255.0) as u8;
+                        }
+                        p[3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        let area = if self.sim.is_some() { None } else { self.widen(self.painted) };
         let alphas = area.map(|[x0, y0, x1, y1]| ([x0, y0, x1, y1], self.alphas(x0, y0, x1 - x0, y1 - y0)));
         let Stroke { target, key, xf, w, h, mut base, brush, .. } = self;
         for ([x0, y0, x1, _], region) in alphas.iter() {
@@ -1004,7 +1119,7 @@ mod tests {
 // - `specs`: the `paint.stroke` command.
 // - `DEFAULT_SAMPLE_MS`: the time between pen samples without times, 8 ms. `FAST_SPEED`: a fast pen, 2.5 screen px a ms.
 // - `BRISTLES`: a dry brush's bristles, 24. `GRAIN_POINTS`: a grain pixel at 100 %, 0.5 pt. `TAPER_MIN`: the thinnest a taper leaves a dab, 5 %.
-// - `inkmaps`: the built-in bristle tip and paper grain.
+// - `inkmaps`: the built-in bristle tip and paper grain. `inkflow`: wet ink on absorbent paper (`InkParams`, `InkSim`). `SETTLE_STEPS`: the most steps wet ink runs to settle on release, 6000.
 // - `Brush`: a stroke's size, hardness, spacing, flow, opacity, pressure sizing and colour, and its ink settings (speed, taper, streamline, pressure flow and opacity, tip, grain, dryness, wet edges).
 // - `Tip`: round or bristle. `AngleFrom`: what turns the tip (fixed, direction, tilt).
 // - `Sample`: a pen sample (where, pressure, time, tilt). `Dab`: a dab as placed (centre, radius, angle, direction, flow, opacity ceiling, place along, bristles' ink).
@@ -1032,5 +1147,6 @@ mod tests {
 // - `Stroke::wet_reach`, `Stroke::widen`: how far wet edges reach, and a box widened by it.
 // - `Stroke::alphas`: the stroke's alpha over a region (coverage with the tail, opacity, wet edges).
 // - `Stroke::layer_pixels`: the stroke's live layer as premultiplied RGBA.
+// - `Stroke::tick`: time passes for the wet ink → the pixels it changed. `Stroke::is_dry`: whether the wet ink is dry.
 // - `Stroke::finish`: catch up with the pen, taper the tail, lay the stroke over the splotch and keep it, one undo step.
 // - `stroke_cmd`: `paint.stroke`, a whole stroke at once.

@@ -62,6 +62,17 @@ pub fn end(handle: i64) -> String {
     })
 }
 
+/// Let `ms` milliseconds pass for the stroke's wet ink (`inkLoad` above 0), while the pen is
+/// held still or after release while it dries → `{"painted": [x, y, width, height] | null (the
+/// splotch pixels it changed), "dry": bool}`.
+pub fn step(handle: i64, ms: f64) -> String {
+    guarded(handle, |b: &mut Bridge| {
+        let stroke = b.stroke.as_mut().ok_or("no stroke is being painted")?;
+        let painted = stroke.tick(if ms.is_finite() { ms.clamp(0.0, 1000.0) } else { 0.0 });
+        Ok(json!({ "painted": painted, "dry": stroke.is_dry() }))
+    })
+}
+
 /// Drop the stroke being painted, changing nothing → `true`.
 pub fn cancel(handle: i64) -> String {
     guarded(handle, |b: &mut Bridge| {
@@ -106,5 +117,6 @@ mod tests {
 // - `begin`: the pen went down: get the stroke and its splotch ready.
 // - `add`: paint the stroke on to more points → the pixels painted.
 // - `pixels`: the stroke's live layer over a region, premultiplied RGBA.
+// - `step`: let time pass for the stroke's wet ink → the pixels it changed and whether it is dry.
 // - `end`: the pen was released: keep the stroke, one undo step.
 // - `cancel`: drop the stroke being painted.

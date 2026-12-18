@@ -23,7 +23,8 @@ import com.extemporecreare.app.ui.tools.ToolSettingsWindow
  * hardness, spacing, flow, opacity, pressure sizing, and the Lock canvas toggle; then the ink
  * settings: Dynamics (speed, taper, streamline, pressure on flow and opacity), Tip (round or
  * bristle, what turns it, angle, roundness), Grain (none or paper, scale, strength) and Ink
- * (dryness, wet edges).
+ * (dryness, wet edges), then Wet ink (`docs/inkmodel.md`: load, which turns it on, ink density,
+ * absorbency, spread, feathering, fixing, granulation, drying, dark edge).
  */
 @Composable
 fun BrushToolSettingsPanel(tool: BrushTool, engine: EngineBridge, onResult: (ToolResult) -> Unit) {
@@ -78,8 +79,20 @@ fun BrushToolSettingsPanel(tool: BrushTool, engine: EngineBridge, onResult: (Too
         SettingNote("INK")
         SettingSlider("Dryness", s.dryness, 0.0, 100.0, "%", { set(s.copy(dryness = it)) }, whole = true)
         SettingSlider("Wet edges", s.wetEdges, 0.0, 100.0, "%", { set(s.copy(wetEdges = it)) }, whole = true)
+        SettingNote("WET INK")
+        SettingSlider("Load (0: off)", s.inkLoad, 0.0, 100.0, "%", { set(s.copy(inkLoad = it)) }, whole = true)
+        if (s.wetInk) {
+            SettingSlider("Ink density", s.inkDensity, 0.0, 100.0, "%", { set(s.copy(inkDensity = it)) }, whole = true)
+            SettingSlider("Absorbency", s.absorbency, 0.0, 100.0, "%", { set(s.copy(absorbency = it)) }, whole = true)
+            SettingSlider("Spread", s.spread, 0.0, 100.0, "%", { set(s.copy(spread = it)) }, whole = true)
+            SettingSlider("Feathering", s.feathering, 0.0, 100.0, "%", { set(s.copy(feathering = it)) }, whole = true)
+            SettingSlider("Fixing", s.fixing, 0.0, 100.0, "%", { set(s.copy(fixing = it)) }, whole = true)
+            SettingSlider("Granulation", s.granulation, 0.0, 100.0, "%", { set(s.copy(granulation = it)) }, whole = true)
+            SettingSlider("Drying", s.drying, 0.0, 100.0, "%", { set(s.copy(drying = it)) }, whole = true)
+            SettingSlider("Dark edge", s.darkEdge, 0.0, 100.0, "%", { set(s.copy(darkEdge = it)) }, whole = true)
+        }
     }
 }
 
 // GLOSSARY
-// - BrushToolSettingsPanel(tool, engine, onResult): the raster Brush settings window: presets, the Lock canvas toggle and the ink settings (dynamics, tip, grain, ink).
+// - BrushToolSettingsPanel(tool, engine, onResult): the raster Brush settings window: presets, the Lock canvas toggle, the ink settings (dynamics, tip, grain, ink) and wet ink.

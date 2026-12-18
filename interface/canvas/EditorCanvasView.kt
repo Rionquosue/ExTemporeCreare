@@ -128,6 +128,8 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
     }
 
     override fun onDraw(canvas: Canvas) {
+        // Wet ink moves on with time, and a stroke that has dried is kept.
+        state.tickTools(android.os.SystemClock.uptimeMillis())
         canvas.drawColor(SURROUND)
         val cam = state.camera
         // The last render, moved from its camera to the current one.
@@ -158,6 +160,8 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         val drawingPath = followLivePath()
         if (drawingPath != null) drawPath(canvas, drawingPath, cam) else overlays.draw(canvas, state.engine.overlays(state.viewJson()), cam.matrix(width, height))
         heldPath?.let { drawPath(canvas, it, cam) }
+        // While the Brush's wet ink moves, draw again next frame.
+        if ((state.activeTool as? BrushTool)?.wantsFrames == true) postInvalidateOnAnimation()
     }
 
     /**
@@ -409,7 +413,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 // - follow(revision, camera): refresh when the editor moved on.
 // - refresh(): render again if needed and redraw.
 // - render(): render the document on the worker thread.
-// - onDraw: the render moved to the camera, the live stroke, the Crop box, Export slices, overlays.
+// - onDraw: time for the tools (wet ink), the render moved to the camera, the live stroke, the Crop box, Export slices, overlays; every frame while wet ink moves.
 // - drawLiveStroke(canvas, cam): copy the stroke's dirty pixels in and draw its splotch; hold it when it ends.
 // - followLivePath(): the active tool's stroke in progress; hold one that just ended. drawPath(canvas, path, cam): a live path in the primary colour. drawHeld(canvas, cam): a held stroke until its render arrives.
 // - drawSlices(canvas, cam, tool): the Export tool's slices and boxes, over its grid.

@@ -21,6 +21,12 @@ import org.json.JSONObject
  * [grainScale] (percent, 10 to 1000) and [grainStrength] (percent); [dryness], how fast the
  * bristles run out of ink (percent); and [wetEdges], how much darker the edges are than the middle
  * (percent).
+ *
+ * Wet ink (`docs/inkmodel.md`), off while [inkLoad] is 0: the water a dab lays ([inkLoad]), the
+ * pigment in it ([inkDensity]), how fast the paper drinks it ([absorbency]), how far it runs in the
+ * paper ([spread]), how much the edge follows the fibres ([feathering]), how fast the fibres take
+ * the pigment ([fixing]), how much it settles in the paper's tooth ([granulation]), how soon it
+ * dries ([drying]) and how strongly the drying edge draws pigment out ([darkEdge]), each percent.
  */
 data class BrushToolSettings(
     val size: Double = 20.0,
@@ -45,7 +51,19 @@ data class BrushToolSettings(
     val grainStrength: Double = 60.0,
     val dryness: Double = 0.0,
     val wetEdges: Double = 0.0,
+    val inkLoad: Double = 0.0,
+    val inkDensity: Double = 80.0,
+    val absorbency: Double = 50.0,
+    val spread: Double = 30.0,
+    val feathering: Double = 40.0,
+    val fixing: Double = 40.0,
+    val granulation: Double = 30.0,
+    val drying: Double = 30.0,
+    val darkEdge: Double = 30.0,
 ) : ToolSettings {
+
+    /** Whether the Brush lays wet ink. */
+    val wetInk: Boolean get() = inkLoad > 0.0
 
     override fun toJson(): JSONObject = JSONObject()
         .put("size", size)
@@ -70,6 +88,15 @@ data class BrushToolSettings(
         .put("grainStrength", grainStrength)
         .put("dryness", dryness)
         .put("wetEdges", wetEdges)
+        .put("inkLoad", inkLoad)
+        .put("inkDensity", inkDensity)
+        .put("absorbency", absorbency)
+        .put("spread", spread)
+        .put("feathering", feathering)
+        .put("fixing", fixing)
+        .put("granulation", granulation)
+        .put("drying", drying)
+        .put("darkEdge", darkEdge)
 
     companion object {
         /** The tips, what turns them, and the grains the engine knows. */
@@ -109,13 +136,22 @@ data class BrushToolSettings(
                 grainStrength = percent("grainStrength", d.grainStrength),
                 dryness = percent("dryness", d.dryness),
                 wetEdges = percent("wetEdges", d.wetEdges),
+                inkLoad = percent("inkLoad", d.inkLoad),
+                inkDensity = percent("inkDensity", d.inkDensity),
+                absorbency = percent("absorbency", d.absorbency),
+                spread = percent("spread", d.spread),
+                feathering = percent("feathering", d.feathering),
+                fixing = percent("fixing", d.fixing),
+                granulation = percent("granulation", d.granulation),
+                drying = percent("drying", d.drying),
+                darkEdge = percent("darkEdge", d.darkEdge),
             )
         }
     }
 }
 
 // GLOSSARY
-// - BrushToolSettings: size (screen px, or the locked splotch's px), hardness, spacing, flow, opacity (%) and pressureSize of the raster Brush tool, and its ink settings: speedSize, speedFlow, taperIn, taperOut, streamline, pressureFlow, pressureOpacity, tip, tipAngleFrom, tipAngle, tipRoundness, grain, grainScale, grainStrength, dryness, wetEdges.
+// - BrushToolSettings: size (screen px, or the locked splotch's px), hardness, spacing, flow, opacity (%) and pressureSize of the raster Brush tool, and its ink settings: speedSize, speedFlow, taperIn, taperOut, streamline, pressureFlow, pressureOpacity, tip, tipAngleFrom, tipAngle, tipRoundness, grain, grainScale, grainStrength, dryness, wetEdges; wet ink: inkLoad (0: off), inkDensity, absorbency, spread, feathering, fixing, granulation, drying, darkEdge. wetInk: whether wet ink is on.
 // - TIP_ROUND, TIP_BRISTLE, ANGLE_FIXED, ANGLE_DIRECTION, ANGLE_TILT, GRAIN_NONE, GRAIN_PAPER: the engine's tip, angle and grain names.
 // - toJson(): the settings as JSON.
 // - fromJson(json): the settings from JSON, defaults for what is missing.

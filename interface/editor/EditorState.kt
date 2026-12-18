@@ -330,11 +330,30 @@ class EditorState(private val context: Context) {
         if (event.kind == ToolPointer.Kind.UP || event.kind == ToolPointer.Kind.DOWN || r.changed) revision++
     }
 
+    /**
+     * Time passes for the active tool at [now] (ms of uptime; the canvas asks every frame while the
+     * Brush's wet ink moves): a stroke that has dried is kept.
+     */
+    fun tickTools(now: Long) {
+        val kept = (activeTool as? BrushTool)?.tick(engine, now) ?: return
+        show(kept)
+        revision++
+    }
+
+    /** Keep a Brush stroke still drying before something else changes the document. */
+    private fun settleTools() {
+        (activeTool as? BrushTool)?.settle(engine)?.let {
+            show(it)
+            revision++
+        }
+    }
+
     /** Undo or redo one step. */
     fun undo() = step("edit.undo")
     fun redo() = step("edit.redo")
 
     private fun step(command: String) {
+        settleTools()
         show(EngineAnswer(engine.execute(command, "{}")).error)
         (activeTool as? ExportTool)?.refresh(engine)
         revision++
@@ -407,6 +426,7 @@ class EditorState(private val context: Context) {
 
     /** Save to [uri] (the document's own, or a new one from Save As). */
     fun save(uri: Uri) {
+        settleTools()
         keepCamera()
         val answer = EngineAnswer(EngineFiles(context, engine).save(uri))
         if (answer.isOk) {
@@ -525,3 +545,4 @@ class EditorState(private val context: Context) {
 // - touched(): the document changed outside the tools.
 // - show(r), show(error): show an error.
 // - THUMBNAIL_PX, thumbnails, thumbnail(id): Layers panel thumbnails, 112 px, made once per revision.
+// - tickTools(now): time passes for the active tool (the Brush's wet ink), keeping a dried stroke. settleTools(): keep a drying stroke before undo, redo or save.

@@ -368,6 +368,12 @@ pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBrid
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBridge_nativePaintStep(mut env: JNIEnv, _class: JClass, handle: jlong, ms: jdouble) -> jstring {
+    let out = paint::step(handle, ms);
+    jtext(&mut env, &out)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBridge_nativeLayers(mut env: JNIEnv, _class: JClass, handle: jlong) -> jstring {
     let out = panels::layers(handle);
     jtext(&mut env, &out)
@@ -435,7 +441,7 @@ pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBrid
 // - `..._nativeState`: canvas mode, artboards and selection for the app's tools → JSON answer.
 // - `..._nativeOverlays`: what the active tool draws over the canvas → JSON answer.
 // - `..._nativeRender`: render a region of the active document into a direct byte buffer.
-// - `..._nativePaintBegin`, `..._nativePaintAdd`, `..._nativePaintEnd`, `..._nativePaintCancel`: `paint::begin`, `add`, `end`, `cancel` → JSON answer.
+// - `..._nativePaintBegin`, `..._nativePaintAdd`, `..._nativePaintStep`, `..._nativePaintEnd`, `..._nativePaintCancel`: `paint::begin`, `add`, `step`, `end`, `cancel` → JSON answer.
 // - `..._nativeNewDocument`, `..._nativeView`, `..._nativeSetView`: `documents::new_document`, `view`, `set_view` → JSON answer.
 // - `..._nativeLayers`: `panels::layers` → JSON answer.
 // - `..._nativeThumbnail`: `panels::thumbnail` into a direct byte buffer.

@@ -41,19 +41,63 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
     /** The splotch the last stroke was kept in. */
     private var lastSplotch: Long? = null
 
+    /**
+     * Wet ink: the pen is up and the stroke is drying, still shown live, since [dryingSince] (ms of
+     * uptime); [lastTick] is when its ink last moved on.
+     */
+    var drying: Boolean = false
+        private set
+    private var dryingSince = 0L
+    private var lastTick = 0L
+
+    /** Whether the canvas should draw every frame for the stroke's wet ink to move on. */
+    val wantsFrames: Boolean get() = live != null && settings.wetInk
+
     override fun engineToolId(): String = "hand"
 
     override fun pointer(engine: EngineBridge, event: ToolPointer, viewJson: String): ToolResult = when (event.kind) {
-        ToolPointer.Kind.DOWN -> start(engine, event, viewJson)
-        ToolPointer.Kind.DRAG -> if (live != null) paintTo(engine, event) else ToolResult.NONE
-        ToolPointer.Kind.UP -> if (live != null) paintTo(engine, event).error?.let { cancel(engine); ToolResult.failed(it) } ?: finish(engine) else ToolResult.NONE
+        ToolPointer.Kind.DOWN -> {
+            // A stroke still drying is kept first.
+            val kept = settle(engine)
+            kept?.error?.let { ToolResult.failed(it) } ?: start(engine, event, viewJson)
+        }
+        ToolPointer.Kind.DRAG -> if (live != null && !drying) paintTo(engine, event) else ToolResult.NONE
+        ToolPointer.Kind.UP -> when {
+            live == null || drying -> ToolResult.NONE
+            else -> paintTo(engine, event).error?.let { cancel(engine); ToolResult.failed(it) } ?: if (settings.wetInk) startDrying() else finish(engine)
+        }
         ToolPointer.Kind.MOVE -> ToolResult.NONE
     }
 
     override fun deactivate(engine: EngineBridge): ToolResult {
+        val kept = settle(engine)
         cancel(engine)
-        return super.deactivate(engine)
+        return kept ?: super.deactivate(engine)
     }
+
+    /** The pen is up with wet ink: the stroke stays live while it dries ([tick]). */
+    private fun startDrying(): ToolResult {
+        drying = true
+        dryingSince = android.os.SystemClock.uptimeMillis()
+        return ToolResult.NONE
+    }
+
+    /**
+     * Let time pass for the stroke's wet ink, at [now] (ms of uptime): its ink moves on, and once
+     * dry (or after [MAX_DRYING_MS]) the stroke is kept → the result of keeping it, or `null`.
+     */
+    fun tick(engine: EngineBridge, now: Long): ToolResult? {
+        if (live == null || !settings.wetInk) return null
+        val ms = if (lastTick == 0L) 0L else (now - lastTick).coerceIn(0L, 100L)
+        lastTick = now
+        val answer = EngineAnswer(engine.paintStep(ms.toDouble())).okObject ?: return null
+        answer.optJSONArray("painted")?.let { r -> markDirty(IntArray(4) { r.optInt(it) }) }
+        if (drying && (answer.optBoolean("dry") || now - dryingSince > MAX_DRYING_MS)) return finish(engine)
+        return null
+    }
+
+    /** Keep a stroke that is still drying now (its ink settles at once) → the result, or `null` when none was. */
+    fun settle(engine: EngineBridge): ToolResult? = if (drying) finish(engine) else null
 
     /** Lock the splotch painted last as the canvas ([on]), or unlock it → an error message when there is none to lock. */
     fun setLocked(on: Boolean): ToolResult {
@@ -109,6 +153,15 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
             .put("grainStrength", s.grainStrength)
             .put("dryness", s.dryness)
             .put("wetEdges", s.wetEdges)
+            .put("inkLoad", s.inkLoad)
+            .put("inkDensity", s.inkDensity)
+            .put("absorbency", s.absorbency)
+            .put("spread", s.spread)
+            .put("feathering", s.feathering)
+            .put("fixing", s.fixing)
+            .put("granulation", s.granulation)
+            .put("drying", s.drying)
+            .put("darkEdge", s.darkEdge)
         locked?.let { params.put("locked", it) }
         val begun = EngineAnswer(engine.paintBegin(params.toString()))
         val f = begun.okObject ?: run {
@@ -130,7 +183,12 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
         val answer = EngineAnswer(engine.paintAdd(pts.toString()))
         val ok = answer.okObject ?: return ToolResult.failed(answer.error ?: "can't paint the stroke")
         val r = ok.optJSONArray("painted") ?: return ToolResult.NONE
-        val now = IntArray(4) { r.optInt(it) }
+        markDirty(IntArray(4) { r.optInt(it) })
+        return ToolResult.NONE
+    }
+
+    /** Splotch pixels [now] (x, y, width, height) join the dirty area for the canvas. */
+    private fun markDirty(now: IntArray) {
         live = live?.let { l ->
             val d = l.dirty
             val merged = if (d == null) now else {
@@ -140,12 +198,13 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
             }
             l.copy(dirty = merged)
         }
-        return ToolResult.NONE
     }
 
     /** The pen was released: keep the stroke in its splotch, one undo step. */
     private fun finish(engine: EngineBridge): ToolResult {
         live = null
+        drying = false
+        lastTick = 0L
         val answer = EngineAnswer(engine.paintEnd())
         val ok = answer.okObject ?: return ToolResult.failed(answer.error ?: "can't keep the brush stroke")
         lastSplotch = ok.optLong("id")
@@ -155,6 +214,8 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
 
     /** Drop a stroke left open. */
     private fun cancel(engine: EngineBridge) {
+        drying = false
+        lastTick = 0L
         if (live != null) {
             live = null
             engine.paintCancel()
@@ -164,6 +225,9 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
     companion object {
         /** The tool's dial name and settings key. */
         const val NAME = "Brush"
+
+        /** The longest a stroke dries live after release before it is kept (ms). */
+        const val MAX_DRYING_MS = 4000L
     }
 }
 
@@ -174,8 +238,11 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
 // - locked: the locked splotch's id, or null.
 // - lastSplotch: the splotch the last stroke was kept in.
 // - engineToolId(): "hand" (gets no input).
-// - pointer(engine, event, viewJson): start, paint and keep the stroke.
-// - deactivate(engine): drop a stroke left open.
+// - pointer(engine, event, viewJson): start, paint and keep the stroke (with wet ink: dry it live first; a new stroke keeps one still drying).
+// - drying, dryingSince, lastTick, wantsFrames: a wet stroke drying after release, and whether the canvas should draw every frame.
+// - startDrying(): the pen is up with wet ink. tick(engine, now): time passes for the wet ink; keep it when dry. settle(engine): keep a drying stroke now.
+// - markDirty(now): pixels join the dirty area. MAX_DRYING_MS: the longest live drying, 4 s.
+// - deactivate(engine): keep a drying stroke, drop one left open.
 // - setLocked(on): lock the splotch painted last as the canvas, or unlock.
 // - livePixels(engine, x, y, width, height, out): the live stroke's layer for the canvas.
 // - drawn(): forget the dirty pixels once drawn.
