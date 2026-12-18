@@ -93,6 +93,22 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
             .put("flow", s.flow)
             .put("opacity", s.opacity)
             .put("pressureSize", s.pressureSize)
+            .put("speedSize", s.speedSize)
+            .put("speedFlow", s.speedFlow)
+            .put("taperIn", s.taperIn)
+            .put("taperOut", s.taperOut)
+            .put("streamline", s.streamline)
+            .put("pressureFlow", s.pressureFlow)
+            .put("pressureOpacity", s.pressureOpacity)
+            .put("tip", s.tip)
+            .put("tipAngleFrom", s.tipAngleFrom)
+            .put("tipAngle", s.tipAngle)
+            .put("tipRoundness", s.tipRoundness)
+            .put("grain", s.grain)
+            .put("grainScale", s.grainScale)
+            .put("grainStrength", s.grainStrength)
+            .put("dryness", s.dryness)
+            .put("wetEdges", s.wetEdges)
         locked?.let { params.put("locked", it) }
         val begun = EngineAnswer(engine.paintBegin(params.toString()))
         val f = begun.okObject ?: run {
@@ -104,9 +120,13 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
         return paintTo(engine, event)
     }
 
-    /** Paint the stroke on to [event]'s point; the painted pixels join the dirty area for the canvas. */
+    /** Paint the stroke on to [event]'s point (with its time and tilt, for the brush's speed and tip); the painted pixels join the dirty area for the canvas. */
     private fun paintTo(engine: EngineBridge, event: ToolPointer): ToolResult {
-        val pts = JSONArray().put(JSONArray().put(event.x).put(event.y).put(event.pressure.toDouble()))
+        val point = JSONArray().put(event.x).put(event.y).put(event.pressure.toDouble())
+            .put(event.time ?: JSONObject.NULL)
+            .put(event.tiltX?.toDouble() ?: JSONObject.NULL)
+            .put(event.tiltY?.toDouble() ?: JSONObject.NULL)
+        val pts = JSONArray().put(point)
         val answer = EngineAnswer(engine.paintAdd(pts.toString()))
         val ok = answer.okObject ?: return ToolResult.failed(answer.error ?: "can't paint the stroke")
         val r = ok.optJSONArray("painted") ?: return ToolResult.NONE
@@ -160,7 +180,7 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
 // - livePixels(engine, x, y, width, height, out): the live stroke's layer for the canvas.
 // - drawn(): forget the dirty pixels once drawn.
 // - start(engine, event, viewJson): the pen went down: splotch ready, first dab.
-// - paintTo(engine, event): paint on to a point, growing the dirty area.
+// - paintTo(engine, event): paint on to a point (with time and tilt), growing the dirty area.
 // - finish(engine): keep the stroke, one undo step.
 // - cancel(engine): drop a stroke left open.
 // - NAME: "Brush".

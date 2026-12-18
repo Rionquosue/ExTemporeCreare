@@ -25,7 +25,7 @@ What the app does today, from its UI. The inherited engine can do more; what it 
 
 ## Tools (the dial)
 
-- **Brush**: raster painting. Each stroke paints a block of pixels the size of the view plus a buffer, at the zoom's resolution; size (screen pixels), hardness, spacing, flow, opacity, pressure-sized; **Lock canvas** keeps painting into the same block, its size in its pixels.
+- **Brush**: raster painting. Each stroke paints a block of pixels the size of the view plus a buffer, at the zoom's resolution; size (screen pixels), hardness, spacing, flow, opacity, pressure-sized; **Lock canvas** keeps painting into the same block, its size in its pixels. **Ink** settings: speed thins the stroke and lowers its flow, taper in and out over set lengths, streamline smoothing, pressure sets flow and opacity; a round or bristle tip turned by its angle, the stroke's direction or the pen's tilt, with roundness; a paper grain fixed to the canvas (scale, strength); dryness (the bristles run out of ink along quick, light strokes, leaving white streaks); wet edges (edges darker than the middle). Strokes still draw live as they are made.
 - **Marker**: vector strokes as a Paintbrush (an editable path with a brush) or a Blob Brush (filled shapes); round, oval or chisel tip; tip angle, thickness, orientation fixed, from pen tilt or from barrel rotation (falling back to tilt); size, hardness (feather), brush choice.
 - **Pencil**: the Marker's strokes with a pencil tip (a cone that widens as the pen leans, or a hard mechanical circle) and live pencil grain (scale, strength), fixed to the canvas and sharp at any zoom.
 - **Pen**: Bézier paths, anchor by anchor; size and hardness.

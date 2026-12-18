@@ -15,7 +15,15 @@
 //!   the app draws over the canvas while the stroke lasts ([`Stroke::layer_pixels`]). Within a
 //!   stroke the dabs build up by their flow and never past its opacity. On release
 //!   ([`Stroke::finish`]) the layer is laid over the splotch's pixels as one undo step.
+//! - Ink (all off by default): the pen's speed can thin the dabs and lower their flow; a stroke can
+//!   taper in and out over set lengths, with its last stretch held back until release so the end
+//!   tapers ([`Stroke::finish`]); streamline smooths the pen's path; the dab can take the shape of a
+//!   bristle tip ([`inkmaps`]) turned by the stroke's direction or the pen's tilt; a paper grain
+//!   fixed to the canvas can thin its ink; with dryness the tip's bristles run out of ink along the
+//!   stroke, faster when quick and light, leaving white streaks; wet edges leave the stroke's edges
+//!   darker than its middle; and the pen's pressure can set each dab's flow and opacity.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -24,6 +32,8 @@ use vectorcraft_doc::{ImageBlob, ImageObject, Node, NodeId, NodeKind};
 use vectorcraft_geom::{Affine, Point, Rect};
 
 use super::{CommandSpec, Result, Session, bad, cmd, has_doc};
+
+mod inkmaps;
 
 /// The image key prefix that marks a splotch.
 pub const BLOCK_KEY_PREFIX: &str = "paint-block-";
@@ -45,19 +55,35 @@ pub const BUFFER_SHARE: f64 = 0.1;
 /// painted again without the lock.
 pub const ZOOM_TOLERANCE: f64 = 0.05;
 
+/// The time between two pen samples when they carry none, in milliseconds (a 120 Hz pen).
+const DEFAULT_SAMPLE_MS: f64 = 8.0;
+
+/// The pen speed that counts as fast, in screen pixels a millisecond: speed dynamics reach their
+/// full effect there.
+const FAST_SPEED: f64 = 2.5;
+
+/// How many bristles a dry brush's tip has across it.
+const BRISTLES: usize = 24;
+
+/// The paper grain's pixels at 100 % scale, in document points.
+const GRAIN_POINTS: f64 = 0.5;
+
+/// The thinnest a taper leaves a dab, as a share of its size.
+const TAPER_MIN: f64 = 0.05;
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
         "paint.stroke",
         "Brush Stroke",
         [],
         None,
-        "{points: [[x, y] | [x, y, pressure 0..1]…] (document points), view: {x, y, width, height} (the view's frame, document points), zoom: screen pixels per point (0.25–64 for a new splotch's resolution), locked?: id (the locked splotch: always painted, grown to take in the view), size: screen px (20; 0.5–5000, the dab's diameter; with locked: the splotch's pixels), hardness?: % (100), spacing?: % (25; 1–1000 of the dab's diameter), flow?: % (100; 1–100), opacity?: % (100; 1–100), pressureSize?: bool (true), color?: \"#rrggbb\" (default: the stroke colour, else the fill colour, else black)} paint one whole stroke as the Brush tool does (begin, add, finish), one undo step → {id, created: bool, width, height}",
+        "{points: [[x, y] | [x, y, pressure 0..1]…] (document points), view: {x, y, width, height} (the view's frame, document points), zoom: screen pixels per point (0.25–64 for a new splotch's resolution), locked?: id (the locked splotch: always painted, grown to take in the view), size: screen px (20; 0.5–5000, the dab's diameter; with locked: the splotch's pixels), hardness?: % (100), spacing?: % (25; 1–1000 of the dab's diameter), flow?: % (100; 1–100), opacity?: % (100; 1–100), pressureSize?: bool (true), color?: \"#rrggbb\" (default: the stroke colour, else the fill colour, else black), ink (all off by default): speedSize?: % (0–100, how much speed thins the dabs), speedFlow?: % (0–100, how much speed lowers their flow), taperIn?, taperOut?: screen px (0–2000, the lengths the stroke tapers over), streamline?: % (0–95, smoothing of the pen's path), pressureFlow?, pressureOpacity?: % (0–100, how much light pressure lowers each dab's flow and opacity), tip?: round|bristle, tipAngleFrom?: fixed|direction|tilt, tipAngle?: degrees, tipRoundness?: % (5–100), grain?: none|paper, grainScale?: % (10–1000), grainStrength?: % (0–100), dryness?: % (0–100, how fast the bristles run dry), wetEdges?: % (0–100)}; a point may also carry [x, y, pressure, time ms, tiltX, tiltY (degrees)] paint one whole stroke as the Brush tool does (begin, add, finish), one undo step → {id, created: bool, width, height}",
         has_doc,
         stroke_cmd
     )]
 }
 
-/// A stroke's brush.
+/// A stroke's brush: the round brush's settings and the ink settings (shares 0..1 unless noted).
 #[derive(Clone, Debug)]
 struct Brush {
     size: f64,
@@ -67,6 +93,75 @@ struct Brush {
     opacity: f64,
     pressure_size: bool,
     color: [f64; 3],
+    /// How much speed thins the dabs and lowers their flow.
+    speed_size: f64,
+    speed_flow: f64,
+    /// The lengths the stroke tapers in and out over, screen pixels.
+    taper_in: f64,
+    taper_out: f64,
+    /// How much of the pen's path the stroke lags behind to smooth it.
+    streamline: f64,
+    /// How much light pressure lowers each dab's flow and opacity.
+    pressure_flow: f64,
+    pressure_opacity: f64,
+    tip: Tip,
+    angle_from: AngleFrom,
+    /// The tip's angle (radians) and roundness.
+    angle: f64,
+    roundness: f64,
+    /// The paper grain's scale and strength, when on.
+    grain: Option<(f64, f64)>,
+    /// How fast the bristles run dry, and how dark the wet edges are.
+    dryness: f64,
+    wet_edges: f64,
+}
+
+/// A dab's shape: round (soft by its hardness) or the bristle tip ([`inkmaps::bristle_tip`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tip {
+    Round,
+    Bristle,
+}
+
+/// What turns the tip: its own angle, the stroke's direction, or the pen's tilt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AngleFrom {
+    Fixed,
+    Direction,
+    Tilt,
+}
+
+/// One pen sample: where (document points), its pressure, when (milliseconds) and the pen's tilt
+/// (degrees, document axes), when known.
+#[derive(Clone, Copy, Debug)]
+pub struct Sample {
+    pub at: Point,
+    pub pressure: f64,
+    pub time: Option<f64>,
+    pub tilt: Option<(f64, f64)>,
+}
+
+/// One dab as placed: its centre (splotch pixels), radius before any taper, the tip's angle and the
+/// stroke's direction (radians), its flow, the opacity it builds towards, how far along the stroke
+/// it is (screen pixels), and for a dry brush each bristle's ink then.
+#[derive(Clone, Debug)]
+struct Dab {
+    c: Point,
+    r: f64,
+    angle: f64,
+    dir: f64,
+    flow: f64,
+    ceiling: f64,
+    along: f64,
+    ink: Option<Vec<f32>>,
+}
+
+/// A choice `key` of `p` among `names` (`default` when absent or null) → its index.
+fn choice(p: &Value, key: &str, names: &[&str], default: usize, c: &str) -> Result<usize> {
+    match p.get(key).filter(|v| !v.is_null()) {
+        None => Ok(default),
+        Some(v) => v.as_str().and_then(|t| names.iter().position(|n| *n == t)).ok_or_else(|| bad(c, format!("`{key}` must be one of {}", names.join(", ")))),
+    }
 }
 
 /// A number `key` of `p` within `range` (`default` when absent or null).
@@ -77,15 +172,16 @@ fn number(p: &Value, key: &str, default: f64, (lo, hi): (f64, f64), c: &str) -> 
     }
 }
 
-/// Points `[[x, y, pressure?]…]` with their pressure (1 when not given).
-pub fn points_of(list: &Value, c: &str) -> Result<Vec<(Point, f64)>> {
-    let list = list.as_array().ok_or_else(|| bad(c, "`points` must be a list of [x, y] or [x, y, pressure]"))?;
+/// Pen samples `[[x, y, pressure?, time?, tiltX?, tiltY?]…]` (pressure 1 when not given; time in
+/// milliseconds; tilt in degrees, document axes; any may be null).
+pub fn points_of(list: &Value, c: &str) -> Result<Vec<Sample>> {
+    let list = list.as_array().ok_or_else(|| bad(c, "`points` must be a list of [x, y, pressure?, time?, tiltX?, tiltY?]"))?;
     list.iter()
         .map(|e| {
-            let a = e.as_array().ok_or_else(|| bad(c, "each point is [x, y] or [x, y, pressure]"))?;
+            let a = e.as_array().ok_or_else(|| bad(c, "each point is [x, y, pressure?, time?, tiltX?, tiltY?]"))?;
             let n = |i: usize| a.get(i).and_then(Value::as_f64).filter(|v| v.is_finite());
             let (x, y) = n(0).zip(n(1)).ok_or_else(|| bad(c, "a point's x and y must be numbers"))?;
-            Ok((Point::new(x, y), n(2).unwrap_or(1.0).clamp(0.0, 1.0)))
+            Ok(Sample { at: Point::new(x, y), pressure: n(2).unwrap_or(1.0).clamp(0.0, 1.0), time: n(3), tilt: n(4).zip(n(5)) })
         })
         .collect()
 }
@@ -196,6 +292,103 @@ pub struct Stroke {
     carry: f64,
     /// The pixels the stroke has painted so far: x0, y0, x1, y1.
     painted: Option<[u32; 4]>,
+    /// The stroke's last stretch (`taper_out` long), held back so it can taper on release: its
+    /// dabs, painted afresh into `tail_cover` at each step, and the pixels they covered.
+    tail: VecDeque<Dab>,
+    tail_cover: Vec<f32>,
+    tail_box: Option<[u32; 4]>,
+    /// The streamlined position (splotch pixels), and the last raw sample (splotch pixels, time,
+    /// pressure, tilt).
+    smooth: Option<Point>,
+    last_raw: Option<(Point, Option<f64>, f64, Option<(f64, f64)>)>,
+    /// The pen's speed (screen pixels a millisecond, smoothed), the length painted so far (screen
+    /// pixels), the stroke's direction (radians) and the pen's tilt.
+    speed: f64,
+    along: f64,
+    dir: f64,
+    tilt: Option<(f64, f64)>,
+    /// A dry brush's ink left, 1 to 0, and each bristle's (the reserve it runs dry at, its strength).
+    reserve: f64,
+    bristles: Vec<(f64, f64)>,
+}
+
+/// Smoothstep of `t`, clamped to 0..1.
+fn ease(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A dry brush's bristle `u` across the tip (−1..1) from each bristle's `ink`, between bristles blended.
+fn bristle_at(ink: &[f32], u: f64) -> f64 {
+    let x = ((u.clamp(-1.0, 1.0) + 1.0) / 2.0 * (ink.len() as f64 - 1.0)).max(0.0);
+    let i = (x.floor() as usize).min(ink.len() - 1);
+    let j = (i + 1).min(ink.len() - 1);
+    let t = x - x.floor();
+    f64::from(ink[i]) * (1.0 - t) + f64::from(ink[j]) * t
+}
+
+/// Paint `dab` into `buf` (`w` × `h` splotch pixels placed by `xf`) at `scale` of its radius,
+/// building towards its opacity → the pixels touched (x0, y0, x1, y1).
+fn paint_dab(buf: &mut [f32], w: u32, h: u32, xf: Affine, b: &Brush, d: &Dab, scale: f64) -> Option<[u32; 4]> {
+    let r = (d.r * scale).max(0.5);
+    let c = d.c;
+    let (bx0, by0) = ((c.x - r - 1.0).floor().max(0.0) as u32, (c.y - r - 1.0).floor().max(0.0) as u32);
+    let (bx1, by1) = (((c.x + r + 1.0).ceil().max(0.0) as u32).min(w), ((c.y + r + 1.0).ceil().max(0.0) as u32).min(h));
+    if bx0 >= bx1 || by0 >= by1 {
+        return None;
+    }
+    let (sa, ca) = d.angle.sin_cos();
+    let (sd, cd) = d.dir.sin_cos();
+    let tip = (b.tip == Tip::Bristle).then(inkmaps::bristle_tip);
+    let grain = b.grain.map(|g| (inkmaps::paper_grain(), g));
+    let roundness = b.roundness.max(0.05);
+    for y in by0..by1 {
+        for x in bx0..bx1 {
+            let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let (dx, dy) = (px - c.x, py - c.y);
+            // Across the tip, turned by its angle and squeezed by its roundness.
+            let lx = dx * ca + dy * sa;
+            let ly = (-dx * sa + dy * ca) / roundness;
+            // How strongly the dab paints here, and the most ink it can leave. The texture (the
+            // bristle tip, the paper grain, dry bristles) caps the ink rather than thinning each
+            // dab, so it survives dabs laid closely over each other.
+            let (mut v, mut target) = match tip {
+                Some(t) => {
+                    let shape = inkmaps::sample_tip(t, lx / r, ly / r);
+                    (if shape > 0.0 { d.flow } else { 0.0 }, d.ceiling * shape)
+                }
+                None => (dab_cover(lx.hypot(ly), r, b.hardness) * d.flow, d.ceiling),
+            };
+            if v <= 0.0 {
+                continue;
+            }
+            if let Some((g, (gs, strength))) = grain {
+                let at = xf * Point::new(px, py);
+                let gv = inkmaps::sample_grain(g, at.x / (GRAIN_POINTS * gs), at.y / (GRAIN_POINTS * gs));
+                target *= 1.0 - strength * (1.0 - gv);
+            }
+            if let Some(ink) = &d.ink {
+                // Across the stroke, from one side of the tip to the other.
+                let left = bristle_at(ink, (-dx * sd + dy * cd) / r);
+                target *= left;
+                v *= left.sqrt();
+            }
+            let m = &mut buf[(y as usize) * (w as usize) + x as usize];
+            if f64::from(*m) < target {
+                *m += (v * (target - f64::from(*m))) as f32;
+            }
+        }
+    }
+    Some([bx0, by0, bx1, by1])
+}
+
+/// The union of two pixel boxes (x0, y0, x1, y1).
+fn union(a: Option<[u32; 4]>, b: Option<[u32; 4]>) -> Option<[u32; 4]> {
+    match (a, b) {
+        (Some([a0, a1, a2, a3]), Some([b0, b1, b2, b3])) => Some([a0.min(b0), a1.min(b1), a2.max(b2), a3.max(b3)]),
+        (x, None) => x,
+        (None, y) => y,
+    }
 }
 
 /// Get a stroke ready as the pen goes down: its splotch (reused, locked or new, see the module
@@ -211,7 +404,33 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         opacity: number(p, "opacity", 100.0, (1.0, 100.0), C)? / 100.0,
         pressure_size: p.get("pressureSize").and_then(Value::as_bool).unwrap_or(true),
         color: color(s, p, C)?,
+        speed_size: number(p, "speedSize", 0.0, (0.0, 100.0), C)? / 100.0,
+        speed_flow: number(p, "speedFlow", 0.0, (0.0, 100.0), C)? / 100.0,
+        taper_in: number(p, "taperIn", 0.0, (0.0, 2000.0), C)?,
+        taper_out: number(p, "taperOut", 0.0, (0.0, 2000.0), C)?,
+        streamline: number(p, "streamline", 0.0, (0.0, 95.0), C)? / 100.0,
+        pressure_flow: number(p, "pressureFlow", 0.0, (0.0, 100.0), C)? / 100.0,
+        pressure_opacity: number(p, "pressureOpacity", 0.0, (0.0, 100.0), C)? / 100.0,
+        tip: [Tip::Round, Tip::Bristle][choice(p, "tip", &["round", "bristle"], 0, C)?],
+        angle_from: [AngleFrom::Fixed, AngleFrom::Direction, AngleFrom::Tilt][choice(p, "tipAngleFrom", &["fixed", "direction", "tilt"], 0, C)?],
+        angle: number(p, "tipAngle", 0.0, (-360.0, 360.0), C)?.to_radians(),
+        roundness: number(p, "tipRoundness", 100.0, (5.0, 100.0), C)? / 100.0,
+        grain: match choice(p, "grain", &["none", "paper"], 0, C)? {
+            0 => None,
+            _ => Some((number(p, "grainScale", 100.0, (10.0, 1000.0), C)? / 100.0, number(p, "grainStrength", 60.0, (0.0, 100.0), C)? / 100.0)),
+        },
+        dryness: number(p, "dryness", 0.0, (0.0, 100.0), C)? / 100.0,
+        wet_edges: number(p, "wetEdges", 0.0, (0.0, 100.0), C)? / 100.0,
     };
+    // Each bristle runs dry at its own point and prints at its own strength.
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let bristles = if brush.dryness > 0.0 { (0..BRISTLES).map(|_| (next() * 0.85, 0.8 + 0.2 * next())).collect() } else { Vec::new() };
     let view = rect_of(p.get("view"), "view", C)?;
     let zoom = number(p, "zoom", 1.0, (1e-6, 1e6), C)?;
     let frame = view.inflate(view.width() * BUFFER_SHARE, view.height() * BUFFER_SHARE);
@@ -263,7 +482,32 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
     };
     let xf = xf * Affine::translate((x0, y0));
     let size_scale = if locked.is_some() { 1.0 } else { resolution_of(xf) / zoom };
-    Ok(Stroke { target, key, xf, w, h, base, cover: vec![0.0; (w as usize) * (h as usize)], brush, size_scale, last: None, carry: 0.0, painted: None })
+    let tail_cover = if brush.taper_out > 0.0 { vec![0.0; (w as usize) * (h as usize)] } else { Vec::new() };
+    Ok(Stroke {
+        target,
+        key,
+        xf,
+        w,
+        h,
+        base,
+        cover: vec![0.0; (w as usize) * (h as usize)],
+        brush,
+        size_scale,
+        last: None,
+        carry: 0.0,
+        painted: None,
+        tail: VecDeque::new(),
+        tail_cover,
+        tail_box: None,
+        smooth: None,
+        last_raw: None,
+        speed: 0.0,
+        along: 0.0,
+        dir: 0.0,
+        tilt: None,
+        reserve: 1.0,
+        bristles,
+    })
 }
 
 impl Stroke {
@@ -279,67 +523,197 @@ impl Stroke {
         (b.size * self.size_scale / 2.0 * if b.pressure_size { pressure } else { 1.0 }).max(0.5)
     }
 
-    /// Paint one dab centred at `c` (splotch pixels).
-    fn dab(&mut self, c: Point, r: f64) {
-        let (w, h) = (self.w, self.h);
-        let (bx0, by0) = ((c.x - r - 1.0).floor().max(0.0) as u32, (c.y - r - 1.0).floor().max(0.0) as u32);
-        let (bx1, by1) = (((c.x + r + 1.0).ceil().max(0.0) as u32).min(w), ((c.y + r + 1.0).ceil().max(0.0) as u32).min(h));
-        if bx0 >= bx1 || by0 >= by1 {
-            return;
-        }
-        for y in by0..by1 {
-            for x in bx0..bx1 {
-                let d = (f64::from(x) + 0.5 - c.x).hypot(f64::from(y) + 0.5 - c.y);
-                let v = dab_cover(d, r, self.brush.hardness) * self.brush.flow;
-                if v > 0.0 {
-                    let m = &mut self.cover[(y as usize) * (w as usize) + x as usize];
-                    *m += (v as f32) * (1.0 - *m);
-                }
-            }
-        }
-        self.painted = Some(match self.painted {
-            Some([a, b, c2, d]) => [a.min(bx0), b.min(by0), c2.max(bx1), d.max(by1)],
-            None => [bx0, by0, bx1, by1],
-        });
+    /// The speed this far, 0..1 of [`FAST_SPEED`].
+    fn speed01(&self) -> f64 {
+        (self.speed / FAST_SPEED).clamp(0.0, 1.0)
     }
 
-    /// Paint the stroke on to `pts` (document points with pressure): dabs spaced along it from
-    /// where it got to. → the splotch pixels this call painted (x, y, width, height), if any.
-    pub fn add(&mut self, pts: &[(Point, f64)]) -> Option<[u32; 4]> {
+    /// Place one dab at `c` (splotch pixels) with `pressure`, `step` screen pixels past the last
+    /// one: its size, flow, opacity and angle from the brush's dynamics, a dry brush's ink spent.
+    /// Held back in the tail while the brush tapers out, else painted.
+    fn place(&mut self, c: Point, pressure: f64, step: f64) {
+        let b = self.brush.clone();
+        self.along += step;
+        let fast = self.speed01();
+        let mut r = self.radius(pressure) * (1.0 - b.speed_size * fast);
+        if b.taper_in > 0.0 {
+            r *= ease(self.along / b.taper_in).max(TAPER_MIN);
+        }
+        let flow = b.flow * (1.0 - b.pressure_flow * (1.0 - pressure)) * (1.0 - b.speed_flow * fast);
+        let ceiling = 1.0 - b.pressure_opacity * (1.0 - pressure);
+        let angle = match (b.angle_from, self.tilt) {
+            (AngleFrom::Direction, _) => self.dir + b.angle,
+            (AngleFrom::Tilt, Some((tx, ty))) if tx.hypot(ty) > 0.5 => ty.atan2(tx) + b.angle,
+            _ => b.angle,
+        };
+        let ink = (b.dryness > 0.0).then(|| {
+            // Ink runs out with length, faster when quick and light.
+            self.reserve = (self.reserve - b.dryness * 0.0025 * step * (1.0 + 3.0 * fast) * (1.2 - pressure)).max(0.0);
+            self.bristles.iter().map(|(dry_at, strength)| (((self.reserve - dry_at) / 0.12).clamp(0.0, 1.0) * strength) as f32).collect()
+        });
+        let dab = Dab { c, r: r.max(0.5), angle, dir: self.dir, flow, ceiling, along: self.along, ink };
+        if b.taper_out > 0.0 {
+            self.tail.push_back(dab);
+        } else {
+            let painted = paint_dab(&mut self.cover, self.w, self.h, self.xf, &self.brush, &dab, 1.0);
+            self.painted = union(self.painted, painted);
+        }
+    }
+
+    /// Lay dabs along from where the stroke got to on to `at` (splotch pixels) with `pressure`.
+    fn walk_to(&mut self, at: Point, pressure: f64) {
+        let Some((from, pf)) = self.last else {
+            self.place(at, pressure, 0.0);
+            self.last = Some((at, pressure));
+            return;
+        };
+        let len = from.distance(at);
+        if len > 1e-9 {
+            self.dir = (at.y - from.y).atan2(at.x - from.x);
+        }
+        let mut along = -self.carry;
+        loop {
+            let t = if len > 0.0 { (along.max(0.0) / len).min(1.0) } else { 1.0 };
+            let step = (self.brush.spacing * 2.0 * self.radius(pf + (pressure - pf) * t)).max(0.5);
+            if along + step > len {
+                self.carry = len - along;
+                break;
+            }
+            along += step;
+            let u = along / len;
+            // Each dab is one step past the last.
+            self.place(from.lerp(at, u), pf + (pressure - pf) * u, step / self.size_scale);
+        }
+        self.last = Some((at, pressure));
+    }
+
+    /// Paint the stroke on to `pts` (pen samples): streamlined, dabs spaced along it from where it
+    /// got to. → the splotch pixels this call changed (x, y, width, height), if any.
+    pub fn add(&mut self, pts: &[Sample]) -> Option<[u32; 4]> {
         let before = self.painted;
         self.painted = None;
         let to_px = self.xf.inverse();
-        for (q, pressure) in pts {
-            let at = to_px * *q;
-            let Some((from, pf)) = self.last else {
-                let r = self.radius(*pressure);
-                self.dab(at, r);
-                self.last = Some((at, *pressure));
-                continue;
-            };
-            let len = from.distance(at);
-            let mut along = -self.carry;
-            loop {
-                let t = if len > 0.0 { (along.max(0.0) / len).min(1.0) } else { 1.0 };
-                let step = (self.brush.spacing * 2.0 * self.radius(pf + (pressure - pf) * t)).max(0.5);
-                if along + step > len {
-                    self.carry = len - along;
-                    break;
-                }
-                along += step;
-                let u = along / len;
-                let r = self.radius(pf + (pressure - pf) * u);
-                self.dab(from.lerp(at, u), r);
+        for s in pts {
+            let raw = to_px * s.at;
+            // The pen's speed in screen pixels a millisecond, smoothed.
+            if let Some((prev, prev_time, ..)) = self.last_raw {
+                let dt = match (s.time, prev_time) {
+                    (Some(a), Some(b)) if a > b => a - b,
+                    _ => DEFAULT_SAMPLE_MS,
+                };
+                let now = prev.distance(raw) / self.size_scale / dt;
+                self.speed = self.speed * 0.7 + now * 0.3;
             }
-            self.last = Some((at, *pressure));
+            self.last_raw = Some((raw, s.time, s.pressure, s.tilt));
+            if s.tilt.is_some() {
+                self.tilt = s.tilt;
+            }
+            // Streamline: the stroke follows the pen at a lag.
+            let at = match self.smooth {
+                Some(prev) if self.brush.streamline > 0.0 => prev.lerp(raw, 1.0 - self.brush.streamline * 0.9),
+                _ => raw,
+            };
+            self.smooth = Some(at);
+            self.walk_to(at, s.pressure);
         }
-        let now = self.painted;
-        self.painted = match (before, now) {
-            (Some([a, b, c, d]), Some([e, f, g, h])) => Some([a.min(e), b.min(f), c.max(g), d.max(h)]),
-            (x, None) => x,
-            (None, y) => y,
+        let changed = self.settle_tail(false);
+        let now = union(self.painted, changed);
+        self.painted = union(before, now);
+        self.widen(now).map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0])
+    }
+
+    /// Paint the tail: its dabs past the taper's length go into the stroke for good; the rest are
+    /// painted afresh at full size, or on release (`end`) tapered to the stroke's end. → the pixels
+    /// changed.
+    fn settle_tail(&mut self, end: bool) -> Option<[u32; 4]> {
+        if self.brush.taper_out <= 0.0 {
+            return None;
+        }
+        let mut changed = self.tail_box.take();
+        // Clear what the tail painted last time.
+        if let Some([x0, y0, x1, y1]) = changed {
+            for y in y0..y1 {
+                let row = (y as usize) * (self.w as usize);
+                self.tail_cover[row + x0 as usize..row + x1 as usize].fill(0.0);
+            }
+        }
+        let keep_from = if end { f64::INFINITY } else { self.along - self.brush.taper_out };
+        while self.tail.front().is_some_and(|d| d.along < keep_from) {
+            let d = self.tail.pop_front().expect("a dab");
+            let scale = if end { ease((self.along - d.along) / self.brush.taper_out).max(TAPER_MIN) } else { 1.0 };
+            changed = union(changed, paint_dab(&mut self.cover, self.w, self.h, self.xf, &self.brush, &d, scale));
+        }
+        let mut tail_box = None;
+        for d in &self.tail {
+            tail_box = union(tail_box, paint_dab(&mut self.tail_cover, self.w, self.h, self.xf, &self.brush, d, 1.0));
+        }
+        self.tail_box = tail_box;
+        union(changed, tail_box)
+    }
+
+    /// How far wet edges reach, in splotch pixels (0 without them).
+    fn wet_reach(&self) -> u32 {
+        if self.brush.wet_edges > 0.0 { (self.brush.size * self.size_scale * 0.25).max(2.0).ceil() as u32 } else { 0 }
+    }
+
+    /// `b` widened by the wet edges' reach, within the splotch.
+    fn widen(&self, b: Option<[u32; 4]>) -> Option<[u32; 4]> {
+        let k = self.wet_reach();
+        b.map(|[x0, y0, x1, y1]| [x0.saturating_sub(k), y0.saturating_sub(k), (x1 + k).min(self.w), (y1 + k).min(self.h)])
+    }
+
+    /// The stroke's alpha over splotch pixels `x`, `y`, `width` × `height` (within the splotch):
+    /// its coverage with the held tail, at its opacity, and with wet edges the middle of the stroke
+    /// lighter than its edges.
+    fn alphas(&self, x: u32, y: u32, width: u32, height: u32) -> Vec<f32> {
+        let w = self.w as usize;
+        let cover = |i: usize| -> f64 {
+            let c = f64::from(self.cover[i]);
+            match self.tail_cover.get(i) {
+                Some(t) => c + f64::from(*t) * (1.0 - c),
+                None => c,
+            }
         };
-        now.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0])
+        let mut out = vec![0f32; (width as usize) * (height as usize)];
+        let k = self.wet_reach();
+        if k == 0 {
+            for row in 0..height as usize {
+                for col in 0..width as usize {
+                    out[row * width as usize + col] = (cover((y as usize + row) * w + x as usize + col) * self.brush.opacity) as f32;
+                }
+            }
+            return out;
+        }
+        // Wet edges: the box-blurred coverage round each pixel; where it is as strong as the pixel
+        // (the stroke's middle) the ink is lighter, near the edges it stays dark.
+        let (ex0, ey0) = (x.saturating_sub(k) as usize, y.saturating_sub(k) as usize);
+        let (ex1, ey1) = ((x + width + k).min(self.w) as usize, (y + height + k).min(self.h) as usize);
+        let ew = ex1 - ex0;
+        let mut sum = vec![0f64; (ew + 1) * (ey1 - ey0 + 1)];
+        for (j, yy) in (ey0..ey1).enumerate() {
+            let mut run = 0.0;
+            for (i, xx) in (ex0..ex1).enumerate() {
+                run += cover(yy * w + xx);
+                sum[(j + 1) * (ew + 1) + i + 1] = sum[j * (ew + 1) + i + 1] + run;
+            }
+        }
+        let k = k as usize;
+        for row in 0..height as usize {
+            for col in 0..width as usize {
+                let (px, py) = (x as usize + col, y as usize + row);
+                let c = cover(py * w + px);
+                if c <= 0.0 {
+                    continue;
+                }
+                let (a0, b0) = (px.saturating_sub(k).max(ex0) - ex0, py.saturating_sub(k).max(ey0) - ey0);
+                let (a1, b1) = ((px + k + 1).min(ex1) - ex0, (py + k + 1).min(ey1) - ey0);
+                let total = sum[b1 * (ew + 1) + a1] - sum[b0 * (ew + 1) + a1] - sum[b1 * (ew + 1) + a0] + sum[b0 * (ew + 1) + a0];
+                let blur = total / ((a1 - a0) * (b1 - b0)).max(1) as f64;
+                let middle = (blur / c).clamp(0.0, 1.0);
+                out[row * width as usize + col] = (c * self.brush.opacity * (1.0 - self.brush.wet_edges * 0.6 * middle * middle)) as f32;
+            }
+        }
+        out
     }
 
     /// The stroke's own layer over the splotch pixels `x`, `y`, `width` × `height` (clipped to the
@@ -348,17 +722,14 @@ impl Stroke {
     pub fn layer_pixels(&self, x: u32, y: u32, width: u32, height: u32) -> Vec<u8> {
         let mut out = vec![0u8; (width as usize) * (height as usize) * 4];
         let c = self.brush.color;
-        for row in 0..height {
-            let sy = y + row;
-            if sy >= self.h {
-                break;
-            }
-            for col in 0..width {
-                let sx = x + col;
-                if sx >= self.w {
-                    break;
-                }
-                let a = f64::from(self.cover[(sy as usize) * (self.w as usize) + sx as usize]) * self.brush.opacity;
+        if x >= self.w || y >= self.h {
+            return out;
+        }
+        let (cw, ch) = (width.min(self.w - x), height.min(self.h - y));
+        let alphas = self.alphas(x, y, cw, ch);
+        for row in 0..ch {
+            for col in 0..cw {
+                let a = f64::from(alphas[(row as usize) * (cw as usize) + col as usize]);
                 if a <= 0.0 {
                     continue;
                 }
@@ -373,15 +744,27 @@ impl Stroke {
     /// Lay the stroke over the splotch's pixels and keep them in the document, a new splotch on the
     /// layer new art goes into, as one undo step named Brush. → `({id, created, width, height}, the
     /// pixels kept)`.
-    pub fn finish(self, s: &mut Session) -> Result<(Value, Decoded)> {
+    pub fn finish(mut self, s: &mut Session) -> Result<(Value, Decoded)> {
         const C: &str = "paint.stroke";
-        let Stroke { target, key, xf, w, h, mut base, cover, brush, .. } = self;
-        for (i, m) in cover.iter().enumerate() {
-            let a = f64::from(*m) * brush.opacity;
+        // Streamline catches up with the pen, and the tail tapers to the stroke's end.
+        if let (Some(at), Some((raw, _, pressure, _))) = (self.smooth, self.last_raw)
+            && at.distance(raw) > 0.5
+        {
+            self.walk_to(raw, pressure);
+        }
+        let tail = self.settle_tail(true);
+        self.painted = union(self.painted, tail);
+        let area = self.widen(self.painted);
+        let alphas = area.map(|[x0, y0, x1, y1]| ([x0, y0, x1, y1], self.alphas(x0, y0, x1 - x0, y1 - y0)));
+        let Stroke { target, key, xf, w, h, mut base, brush, .. } = self;
+        for ([x0, y0, x1, _], region) in alphas.iter() {
+            let rw = (x1 - x0) as usize;
+            for (i, a) in region.iter().enumerate() {
+            let a = f64::from(*a);
             if a <= 0.0 {
                 continue;
             }
-            let px = base.get_pixel_mut((i % w as usize) as u32, (i / w as usize) as u32);
+            let px = base.get_pixel_mut(x0 + (i % rw) as u32, y0 + (i / rw) as u32);
             let da = f64::from(px[3]) / 255.0;
             let oa = a + da * (1.0 - a);
             for k in 0..3 {
@@ -389,6 +772,7 @@ impl Stroke {
                 px[k] = ((brush.color[k] * a + dc * da * (1.0 - a)) / oa.max(1e-9) * 255.0).round().clamp(0.0, 255.0) as u8;
             }
             px[3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
         }
         let mut png = Vec::new();
         base.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| bad(C, format!("the paint splotch can't be written: {e}")))?;
@@ -466,6 +850,104 @@ mod tests {
         json!({"x": x, "y": y, "width": 200, "height": 100})
     }
 
+    /// Pen samples (x, y, pressure) without times or tilt.
+    fn samples(pts: &[(f64, f64, f64)]) -> Vec<Sample> {
+        pts.iter().map(|&(x, y, pressure)| Sample { at: Point::new(x, y), pressure, time: None, tilt: None }).collect()
+    }
+
+    /// A stroke with the ink `settings` (and a 20 px black brush at 2 px a point) along `pts`
+    /// (x, y, pressure, time) → its alpha along y = 50 for x in 0..200 pt, and across at x = 100.
+    fn ink_stroke(settings: Value, pts: &[(f64, f64, f64, f64)]) -> (Vec<f32>, Vec<f32>) {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 400, "height": 400})).unwrap();
+        let mut p = json!({"view": view(0.0, 0.0), "zoom": 2, "size": 20, "color": "#000000", "spacing": 5});
+        for (k, v) in settings.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        let mut st = begin(&s, &p, None).unwrap();
+        let pts: Vec<Sample> = pts.iter().map(|&(x, y, pressure, t)| Sample { at: Point::new(x, y), pressure, time: Some(t), tilt: None }).collect();
+        for chunk in pts.chunks(3) {
+            st.add(chunk);
+        }
+        st.settle_tail(true);
+        let to_px = st.xf.inverse();
+        let a = to_px * Point::new(0.0, 50.0);
+        let along = st.alphas(a.x as u32, a.y as u32, 400, 1);
+        let b = to_px * Point::new(100.0, 30.0);
+        let across = st.alphas(b.x as u32, b.y as u32, 1, 80);
+        (along, across)
+    }
+
+    /// A straight stroke from x = 20 to 180 pt at y = 50, `n` samples, `ms` apart, at `pressure`.
+    fn line(n: usize, ms: f64, pressure: f64) -> Vec<(f64, f64, f64, f64)> {
+        (0..n).map(|i| (20.0 + 160.0 * i as f64 / (n - 1) as f64, 50.0, pressure, i as f64 * ms)).collect()
+    }
+
+    /// How wide the stroke is across (pixels with any ink).
+    fn width_of(across: &[f32]) -> usize {
+        across.iter().filter(|a| **a > 0.02).count()
+    }
+
+    #[test]
+    fn speed_and_taper_thin_the_stroke() {
+        let slow = ink_stroke(json!({"speedSize": 80}), &line(80, 16.0, 1.0));
+        let fast = ink_stroke(json!({"speedSize": 80}), &line(10, 16.0, 1.0));
+        assert!(width_of(&fast.1) < width_of(&slow.1), "fast is thinner: {} vs {}", width_of(&fast.1), width_of(&slow.1));
+        // Tapered at both ends: thin at the start and the end, full in the middle.
+        let (along, _) = ink_stroke(json!({"taperIn": 100, "taperOut": 100}), &line(80, 16.0, 1.0));
+        let plain = ink_stroke(json!({}), &line(80, 16.0, 1.0)).0;
+        let ends = |a: &[f32]| (a[50], a[180], a[350]);
+        let (start, middle, end) = ends(&along);
+        assert!(middle > 0.9 && start < plain[50] && end < plain[350], "tapered: {start} {middle} {end}");
+    }
+
+    #[test]
+    fn pressure_sets_flow_and_opacity() {
+        let light = ink_stroke(json!({"pressureOpacity": 100, "pressureSize": false}), &line(80, 16.0, 0.4)).0;
+        let firm = ink_stroke(json!({"pressureOpacity": 100, "pressureSize": false}), &line(80, 16.0, 1.0)).0;
+        assert!(light[200] < 0.5 && firm[200] > 0.9, "light pressure builds to less: {} vs {}", light[200], firm[200]);
+        let thin = ink_stroke(json!({"pressureFlow": 100, "pressureSize": false, "spacing": 50}), &line(80, 16.0, 0.2)).0;
+        assert!(thin[200] < firm[200], "light pressure lays less ink a dab: {}", thin[200]);
+    }
+
+    #[test]
+    fn bristles_grain_and_dryness_break_the_ink_up() {
+        let (_, solid) = ink_stroke(json!({}), &line(80, 16.0, 1.0));
+        let (_, bristle) = ink_stroke(json!({"tip": "bristle", "tipAngleFrom": "direction", "grain": "paper", "grainStrength": 100}), &line(80, 16.0, 1.0));
+        let spread = |a: &[f32]| {
+            let inked: Vec<f32> = a.iter().copied().filter(|v| *v > 0.02).collect();
+            inked.iter().fold(1f32, |m, v| m.min(*v))
+        };
+        assert!(spread(&bristle) < spread(&solid) - 0.1, "grain and bristles leave lighter spots: {} vs {}", spread(&bristle), spread(&solid));
+        // A dry brush runs out along a quick light stroke: white streaks, then nothing.
+        let (along, _) = ink_stroke(json!({"dryness": 100}), &line(40, 4.0, 0.3));
+        let start: f32 = along[40..80].iter().sum();
+        let end: f32 = along[300..340].iter().sum();
+        assert!(end < start * 0.5, "dry at the end: {start} then {end}");
+    }
+
+    #[test]
+    fn wet_edges_are_darker_than_the_middle() {
+        let (_, across) = ink_stroke(json!({"wetEdges": 100, "hardness": 100}), &line(80, 16.0, 1.0));
+        let inked: Vec<(usize, f32)> = across.iter().copied().enumerate().filter(|(_, v)| *v > 0.02).collect();
+        let middle = inked[inked.len() / 2].1;
+        let edge = inked.iter().map(|(_, v)| *v).fold(0f32, f32::max);
+        assert!(edge > middle + 0.15, "the edge darker: edge {edge}, middle {middle}");
+    }
+
+    #[test]
+    fn streamline_lags_then_catches_up() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 400, "height": 400})).unwrap();
+        let mut st = begin(&s, &json!({"view": view(0.0, 0.0), "zoom": 2, "size": 4, "streamline": 90, "color": "#000000"}), None).unwrap();
+        st.add(&samples(&[(20.0, 50.0, 1.0), (60.0, 50.0, 1.0)]));
+        let reached = st.xf * st.last.unwrap().0;
+        assert!(reached.x < 40.0, "lags behind the pen: {reached:?}");
+        let (done, _) = st.finish(&mut s).unwrap();
+        let id = done["id"].as_u64().unwrap();
+        assert!(pixel(&s, id, Point::new(59.0, 50.0))[3] > 200, "caught up on release");
+    }
+
     #[test]
     fn a_splotch_covers_the_view_and_is_reused_or_locked() {
         let mut s = Session::new();
@@ -475,7 +957,7 @@ mod tests {
         let (area, w, h, target) = st.frame();
         assert_eq!((w, h, target), (480, 240, None), "200 × 100 pt and 10 % each side, at 2 px a point");
         assert!((area.x0 + 20.0).abs() < 1e-9 && (area.y0 + 10.0).abs() < 1e-9, "{area:?}");
-        let painted = st.add(&[(Point::new(50.0, 50.0), 1.0), (Point::new(90.0, 50.0), 1.0)]).unwrap();
+        let painted = st.add(&samples(&[(50.0, 50.0, 1.0), (90.0, 50.0, 1.0)])).unwrap();
         assert!(painted[2] > 80, "dabs painted as the pen moved: {painted:?}");
         let layer = st.layer_pixels(0, 0, w, h);
         assert!(layer.chunks(4).any(|p| p == [255, 0, 0, 255]), "the live layer shows the stroke");
@@ -485,7 +967,7 @@ mod tests {
         // Panning a little at almost the same zoom paints the same splotch (decoding skipped).
         let mut again = begin(&s, &json!({"view": view(5.0, -3.0), "zoom": 2.05, "size": 20, "color": "#0000ff"}), Some(&decoded)).unwrap();
         assert_eq!(again.frame().3, Some(NodeId(id)));
-        again.add(&[(Point::new(70.0, 80.0), 1.0)]);
+        again.add(&samples(&[(70.0, 80.0, 1.0)]));
         again.finish(&mut s).unwrap();
         assert_eq!(pixel(&s, id, Point::new(70.0, 50.0)), [255, 0, 0, 255], "earlier paint kept");
         // Zoomed in: a new splotch; locked: the old one, grown to the new view, the size its own pixels.
@@ -520,23 +1002,35 @@ mod tests {
 // - `BUFFER_SHARE`: the buffer round the view a splotch takes in, 10 % of the view on each side.
 // - `ZOOM_TOLERANCE`: how far the zoom may be from a splotch's resolution for it to be reused, 5 %.
 // - `specs`: the `paint.stroke` command.
-// - `Brush`: a stroke's size, hardness, spacing, flow, opacity, pressure sizing and colour.
+// - `DEFAULT_SAMPLE_MS`: the time between pen samples without times, 8 ms. `FAST_SPEED`: a fast pen, 2.5 screen px a ms.
+// - `BRISTLES`: a dry brush's bristles, 24. `GRAIN_POINTS`: a grain pixel at 100 %, 0.5 pt. `TAPER_MIN`: the thinnest a taper leaves a dab, 5 %.
+// - `inkmaps`: the built-in bristle tip and paper grain.
+// - `Brush`: a stroke's size, hardness, spacing, flow, opacity, pressure sizing and colour, and its ink settings (speed, taper, streamline, pressure flow and opacity, tip, grain, dryness, wet edges).
+// - `Tip`: round or bristle. `AngleFrom`: what turns the tip (fixed, direction, tilt).
+// - `Sample`: a pen sample (where, pressure, time, tilt). `Dab`: a dab as placed (centre, radius, angle, direction, flow, opacity ceiling, place along, bristles' ink).
+// - `choice`: a checked choice parameter.
 // - `number`: a checked number parameter.
-// - `points_of`: points with pressure from JSON.
+// - `points_of`: pen samples from JSON.
 // - `color`: the stroke's colour (param, stroke, fill or black).
 // - `rect_of`: a checked `{x, y, width, height}`.
 // - `block_of`: a node's splotch fields, if it is one.
 // - `resolution_of`: a splotch's pixels per point.
 // - `area_of`: the document area a splotch covers.
 // - `reusable`: the topmost splotch covering the view at about the zoom.
-// - `dab_cover`: how much of a pixel a soft or hard dab covers.
+// - `dab_cover`: how much of a pixel a soft or hard round dab covers.
 // - `Decoded`: a splotch's decoded pixels kept between strokes.
-// - `Stroke`: a stroke being painted (splotch, pixels, coverage, brush, position along it).
+// - `Stroke`: a stroke being painted (splotch, pixels, coverage, brush, position along it, the held tail, streamline, speed, direction, tilt, a dry brush's ink).
+// - `ease`: clamped smoothstep. `bristle_at`: a dry brush's ink across the tip. `paint_dab`: paint one dab into a coverage buffer. `union`: two pixel boxes' union.
 // - `begin`: get a stroke and its splotch ready as the pen goes down.
 // - `Stroke::frame`: the splotch's area, size and id.
 // - `Stroke::radius`: a dab's radius in splotch pixels.
-// - `Stroke::dab`: paint one dab.
-// - `Stroke::add`: paint the stroke on to more points → the pixels painted.
+// - `Stroke::speed01`: the pen's speed as a share of fast.
+// - `Stroke::place`: place one dab with the brush's dynamics, held in the tail or painted.
+// - `Stroke::walk_to`: lay dabs along to a point.
+// - `Stroke::add`: paint the stroke on to more samples (streamlined, speed measured) → the pixels changed.
+// - `Stroke::settle_tail`: paint the held tail, committing what is past the taper; on release tapered to the end.
+// - `Stroke::wet_reach`, `Stroke::widen`: how far wet edges reach, and a box widened by it.
+// - `Stroke::alphas`: the stroke's alpha over a region (coverage with the tail, opacity, wet edges).
 // - `Stroke::layer_pixels`: the stroke's live layer as premultiplied RGBA.
-// - `Stroke::finish`: lay the stroke over the splotch and keep it, one undo step.
+// - `Stroke::finish`: catch up with the pen, taper the tail, lay the stroke over the splotch and keep it, one undo step.
 // - `stroke_cmd`: `paint.stroke`, a whole stroke at once.

@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -41,14 +44,16 @@ import com.extemporecreare.app.ui.theme.EtcColors
 import java.util.Locale
 import kotlin.math.pow
 
-/** The compact contextual settings window a dial tool opens (`uistandards.md` §6.2): a rounded floating panel titled [title]. */
+/** The compact contextual settings window a dial tool opens (`uistandards.md` §6.2): a rounded floating panel titled [title], scrolling when taller than 560 dp (§11). */
 @Composable
 fun ToolSettingsWindow(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = modifier
             .widthIn(min = 240.dp, max = 340.dp)
+            .heightIn(max = 560.dp)
             .background(EtcColors.Panel, RoundedCornerShape(16.dp))
             .border(BorderStroke(1.dp, EtcColors.Line), RoundedCornerShape(16.dp))
+            .verticalScroll(rememberScrollState())
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

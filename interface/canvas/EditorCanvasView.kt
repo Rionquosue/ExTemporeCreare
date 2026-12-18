@@ -335,15 +335,15 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
     /** A drag's in-between samples, then its latest one. */
     private fun sendHistory(e: MotionEvent, i: Int) {
         for (k in 0 until e.historySize) {
-            sendAt(ToolPointer.Kind.DRAG, e.getHistoricalX(i, k), e.getHistoricalY(i, k), e.getHistoricalPressure(i, k), e, i)
+            sendAt(ToolPointer.Kind.DRAG, e.getHistoricalX(i, k), e.getHistoricalY(i, k), e.getHistoricalPressure(i, k), e, i, e.getHistoricalEventTime(k))
         }
         send(ToolPointer.Kind.DRAG, e, i)
     }
 
-    private fun send(kind: ToolPointer.Kind, e: MotionEvent, i: Int) = sendAt(kind, e.getX(i), e.getY(i), e.getPressure(i), e, i)
+    private fun send(kind: ToolPointer.Kind, e: MotionEvent, i: Int) = sendAt(kind, e.getX(i), e.getY(i), e.getPressure(i), e, i, e.eventTime)
 
-    /** One event for the active tool, in document points, with a stylus's pressure and tilt. */
-    private fun sendAt(kind: ToolPointer.Kind, sx: Float, sy: Float, pressure: Float, e: MotionEvent, i: Int) {
+    /** One event for the active tool, in document points, with a stylus's pressure and tilt, taken at [time] (ms of uptime). */
+    private fun sendAt(kind: ToolPointer.Kind, sx: Float, sy: Float, pressure: Float, e: MotionEvent, i: Int, time: Long) {
         val (x, y) = state.camera.toDoc(sx, sy, width, height)
         val stylus = e.getToolType(i) == MotionEvent.TOOL_TYPE_STYLUS
         var tiltX: Float? = null
@@ -362,7 +362,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
             state.penReading = reading
             if (kind != ToolPointer.Kind.DRAG || e.historySize == 0) DebugMode.log("pen", reading.line())
         }
-        state.pointer(ToolPointer(kind, x, y, if (stylus) pressure.coerceIn(0f, 1f) else 1f, tiltX, tiltY))
+        state.pointer(ToolPointer(kind, x, y, if (stylus) pressure.coerceIn(0f, 1f) else 1f, tiltX, tiltY, time = time))
     }
 
     /** Debug mode: a hovering pen's readings, logged and shown without drawing. */

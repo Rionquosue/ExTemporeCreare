@@ -35,7 +35,8 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 - `src/cmd/layermask.rs`: Photoshop-style layer masks on the node's opacity mask: `layer.mask.add` (reveal, hide, selection), `layer.mask.fromSelection`, `layer.mask.invert`, `layer.mask.setEnabled`, `layer.mask.delete`, `layer.mask.info`; painting through `transparency.editOpacityMask`.
 - `src/cmd/texturelayer.rs`: texture layers: `texture.new` (a locked rectangle over the canvas filled with the image as a live pattern, `NodeExtras::texture` = `TextureSpec`), `texture.set` (scale); `INFINITE_EXTENT`, `TEXTURE_KEY_PREFIX`, `MAX_TEXTURE_BYTES`.
 - `src/cmd/filterlayer.rs`: filter layers: `filter.list` (the pixel filters), `filter.new` (an empty folder with `NodeExtras::filter` = `FilterSpec`), `filter.set`; the renderer draws the page in passes at them (`renderer.rs`: `filter_passes`, `apply_filter_layer`, `draw_art`).
-- `src/cmd/rasterpaint.rs`: raster painting into splotches (image objects keyed `paint-block-…`, the view's frame plus a buffer, at the zoom's resolution): `begin` (pen down: splotch reused, locked or new), `Stroke` (`frame`, `add`, `layer_pixels`, `finish`), `Decoded` (pixels kept between strokes), `points_of`, `block_of`, `paint.stroke` (a whole stroke); `BLOCK_KEY_PREFIX`, `MAX_SIDE`, `MAX_PIXELS`, `RESOLUTIONS`, `BUFFER_SHARE`, `ZOOM_TOLERANCE`.
+- `src/cmd/rasterpaint.rs`: raster painting into splotches (image objects keyed `paint-block-…`, the view's frame plus a buffer, at the zoom's resolution): `begin` (pen down: splotch reused, locked or new), `Stroke` (`frame`, `add`, `layer_pixels`, `finish`; ink: `place`, `walk_to`, `settle_tail`, `alphas`), `Sample` (a pen sample with time and tilt), `Dab`, `Tip`, `AngleFrom`, `Decoded` (pixels kept between strokes), `points_of`, `block_of`, `paint.stroke` (a whole stroke); `BLOCK_KEY_PREFIX`, `MAX_SIDE`, `MAX_PIXELS`, `RESOLUTIONS`, `BUFFER_SHARE`, `ZOOM_TOLERANCE`, `DEFAULT_SAMPLE_MS`, `FAST_SPEED`, `BRISTLES`, `GRAIN_POINTS`, `TAPER_MIN`.
+- `src/cmd/rasterpaint/inkmaps.rs`: the Brush's built-in ink images: `bristle_tip`, `paper_grain` (procedural, made once), `sample_tip`, `sample_grain`; `TIP_SIZE`, `GRAIN_SIZE`.
 - `src/presets.rs`: built-in preset libraries read from `tools/Libraries/presets/<kind>/`. `Kind` (`Brushes`, `Symbols`, `Swatches`, `Gradients`, `Patterns`, `GraphicStyles`), `Entry` (one `index.json` row); `set_root`, `root`, `entries`, `entry`, `bytes`, `library`.
 
 ## engine/crates/bridge (interface layer, `libetcbridge.so`)
@@ -144,7 +145,7 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 - `debug/DebugOverlay.kt`: `DebugOverlay`: debug mode's on-screen readout.
 - `theme/EtcColors.kt`: `EtcColors`, the `uistandards.md` §3.1 colour tokens.
 - `tools/ToolSettingsControls.kt`: `ToolSettingsWindow`, `SettingNote`, `SettingSlider`, `SettingChoice`, `SettingSwitch`, `SettingNumberField`, `SettingButton`, `formatNumber`: the controls of the tools' settings windows.
-- `tools/Brush/BrushToolSettingsPanel.kt`: `BrushToolSettingsPanel` (size, hardness, spacing, flow, opacity, pressure sizing, Lock canvas).
+- `tools/Brush/BrushToolSettingsPanel.kt`: `BrushToolSettingsPanel` (size, hardness, spacing, flow, opacity, pressure sizing, Lock canvas; Dynamics, Tip, Grain, Ink).
 - `tools/Marker/MarkerToolSettingsPanel.kt`: `MarkerToolSettingsPanel` (mode, size, hardness, tip shape, angle, thickness and what turns it, library brush dropdown).
 - `tools/Pencil/PencilToolSettingsPanel.kt`: `PencilToolSettingsPanel` (mode, size, hardness, tip, cone sharpness, grain size and strength).
 - `tools/Pen/PenToolSettingsPanel.kt`: `PenToolSettingsPanel` (size, hardness).

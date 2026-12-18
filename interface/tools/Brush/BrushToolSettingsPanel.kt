@@ -9,13 +9,18 @@ import com.extemporecreare.app.components.engine.EngineBridge
 import com.extemporecreare.app.components.tools.ToolResult
 import com.extemporecreare.app.tools.brush.BrushTool
 import com.extemporecreare.app.tools.brush.BrushToolSettings
+import com.extemporecreare.app.ui.tools.SettingChoice
+import com.extemporecreare.app.ui.tools.SettingNote
 import com.extemporecreare.app.ui.tools.SettingSlider
 import com.extemporecreare.app.ui.tools.SettingSwitch
 import com.extemporecreare.app.ui.tools.ToolSettingsWindow
 
 /**
  * The raster Brush tool's settings window: size (screen pixels, or the locked canvas's pixels),
- * hardness, spacing, flow, opacity, pressure sizing, and the Lock canvas toggle.
+ * hardness, spacing, flow, opacity, pressure sizing, and the Lock canvas toggle; then the ink
+ * settings: Dynamics (speed, taper, streamline, pressure on flow and opacity), Tip (round or
+ * bristle, what turns it, angle, roundness), Grain (none or paper, scale, strength) and Ink
+ * (dryness, wet edges).
  */
 @Composable
 fun BrushToolSettingsPanel(tool: BrushTool, engine: EngineBridge, onResult: (ToolResult) -> Unit) {
@@ -37,8 +42,34 @@ fun BrushToolSettingsPanel(tool: BrushTool, engine: EngineBridge, onResult: (Too
             locked = tool.locked != null
             onResult(result)
         }
+        SettingNote("DYNAMICS")
+        SettingSlider("Speed thins", s.speedSize, 0.0, 100.0, "%", { set(s.copy(speedSize = it)) }, whole = true)
+        SettingSlider("Speed lowers flow", s.speedFlow, 0.0, 100.0, "%", { set(s.copy(speedFlow = it)) }, whole = true)
+        SettingSlider("Taper in", s.taperIn, 0.0, 2000.0, "px", { set(s.copy(taperIn = it)) }, curve = 2.0, whole = true)
+        SettingSlider("Taper out", s.taperOut, 0.0, 2000.0, "px", { set(s.copy(taperOut = it)) }, curve = 2.0, whole = true)
+        SettingSlider("Streamline", s.streamline, 0.0, 95.0, "%", { set(s.copy(streamline = it)) }, whole = true)
+        SettingSlider("Pressure sets flow", s.pressureFlow, 0.0, 100.0, "%", { set(s.copy(pressureFlow = it)) }, whole = true)
+        SettingSlider("Pressure sets opacity", s.pressureOpacity, 0.0, 100.0, "%", { set(s.copy(pressureOpacity = it)) }, whole = true)
+        SettingNote("TIP")
+        SettingChoice("Tip", listOf(BrushToolSettings.TIP_ROUND to "Round", BrushToolSettings.TIP_BRISTLE to "Bristle"), s.tip) { set(s.copy(tip = it)) }
+        SettingChoice(
+            "Turned by",
+            listOf(BrushToolSettings.ANGLE_FIXED to "Angle", BrushToolSettings.ANGLE_DIRECTION to "Direction", BrushToolSettings.ANGLE_TILT to "Pen tilt"),
+            s.tipAngleFrom,
+        ) { set(s.copy(tipAngleFrom = it)) }
+        SettingSlider("Angle", s.tipAngle, -180.0, 180.0, "°", { set(s.copy(tipAngle = it)) }, whole = true)
+        SettingSlider("Roundness", s.tipRoundness, 5.0, 100.0, "%", { set(s.copy(tipRoundness = it)) }, whole = true)
+        SettingNote("GRAIN")
+        SettingChoice("Grain", listOf(BrushToolSettings.GRAIN_NONE to "None", BrushToolSettings.GRAIN_PAPER to "Paper"), s.grain) { set(s.copy(grain = it)) }
+        if (s.grain != BrushToolSettings.GRAIN_NONE) {
+            SettingSlider("Grain scale", s.grainScale, 10.0, 1000.0, "%", { set(s.copy(grainScale = it)) }, curve = 2.0, whole = true)
+            SettingSlider("Grain strength", s.grainStrength, 0.0, 100.0, "%", { set(s.copy(grainStrength = it)) }, whole = true)
+        }
+        SettingNote("INK")
+        SettingSlider("Dryness", s.dryness, 0.0, 100.0, "%", { set(s.copy(dryness = it)) }, whole = true)
+        SettingSlider("Wet edges", s.wetEdges, 0.0, 100.0, "%", { set(s.copy(wetEdges = it)) }, whole = true)
     }
 }
 
 // GLOSSARY
-// - BrushToolSettingsPanel(tool, engine, onResult): the raster Brush settings window, with the Lock canvas toggle.
+// - BrushToolSettingsPanel(tool, engine, onResult): the raster Brush settings window, with the Lock canvas toggle and the ink settings (dynamics, tip, grain, ink).

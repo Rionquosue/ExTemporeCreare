@@ -320,7 +320,6 @@ The tools, filters and blending features of [graphic_design_tools_and_filters.md
 
 | Feature | Behaviour | Engine |
 | --- | --- | --- |
-| Transfer dynamics | Varies brush opacity and flow along a stroke (the Brush varies only its size by pressure). | New |
 | Opacity jitter / pressure response | Varies stroke opacity using randomness or input dynamics. | New |
 | Flow jitter / pressure response | Varies deposition rate along a stroke. | New |
 | Brush blending mode | Blends new marks with existing pixels on the same layer. | New |
@@ -337,5 +336,4 @@ The tools, filters and blending features of [graphic_design_tools_and_filters.md
 | Color Stretch | Controls how far existing colour is dragged. | New |
 | Mixer Brush Wet / Load / Mix | Controls pickup, paint supply and source mixing. | New |
 | Mixer Brush clean / load | Clears or replenishes the brush reservoir. | New |
-| Wet Edges | Accumulates stronger paint near stroke boundaries. | New |
-| Brush texture blending (Brush and Marker) | Combines brush coverage with a texture (the Pencil's grain is in the app). | New |
+| Brush texture blending (Marker) | Combines the Marker's coverage with a texture (the Brush's paper grain and the Pencil's grain are in the app). | New |

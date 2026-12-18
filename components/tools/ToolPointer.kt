@@ -7,7 +7,8 @@ import org.json.JSONObject
  * One pointer event for a tool, in document points: what `EngineBridge.pointer` takes as JSON.
  * The canvas converts touch and stylus input into these. A stylus also gives its tilt ([tiltX],
  * [tiltY]: degrees, each −90..90, in document axes, x positive leaning right and y positive leaning
- * down the page) and its barrel [rotation] (degrees clockwise, 0..360), when it reads them.
+ * down the page) and its barrel [rotation] (degrees clockwise, 0..360), when it reads them. [time]
+ * is when the sample was taken (milliseconds of uptime), for tools that read the pen's speed.
  */
 data class ToolPointer(
     val kind: Kind,
@@ -17,6 +18,7 @@ data class ToolPointer(
     val tiltX: Float? = null,
     val tiltY: Float? = null,
     val rotation: Float? = null,
+    val time: Long? = null,
 ) {
 
     /** The event kinds, with the names the engine reads. A cancelled touch is sent as [UP]. */
@@ -39,6 +41,6 @@ data class ToolPointer(
 }
 
 // GLOSSARY
-// - ToolPointer: one pointer event for a tool, in document points, with a stylus's tilt and rotation when read.
+// - ToolPointer: one pointer event for a tool, in document points, with a stylus's tilt and rotation when read, and the sample's time.
 // - Kind: down, drag, up, move (engine names in `json`).
 // - toJson(): the engine's pointer event JSON (pen pose as "pen": {"tilt", "rotation"}).
