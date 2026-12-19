@@ -64,6 +64,7 @@ impl Serialize for Node {
             e.texture.is_none(),
             e.filter.is_none(),
             e.layer_role.is_none(),
+            e.wetted.is_none(),
         ];
         let mut st = s.serialize_struct("Node", skips.iter().filter(|s| !**s).count())?;
         let mut skip = skips.into_iter();
@@ -116,6 +117,7 @@ impl Serialize for Node {
         field!("texture", &e.texture);
         field!("filter", &e.filter);
         field!("layer_role", &e.layer_role);
+        field!("wetted", &e.wetted);
         st.end()
     }
 }
@@ -277,6 +279,8 @@ pub(super) struct NodeWire {
     filter: Option<Box<super::extras::FilterSpec>>,
     #[serde(default)]
     layer_role: Option<super::extras::LayerRole>,
+    #[serde(default)]
+    wetted: Option<String>,
 }
 
 /// A distorted image's corners as a file holds them: a list of exactly four points, else none (the
@@ -357,6 +361,7 @@ impl From<NodeWire> for Node {
             texture: w.texture.filter(|t| t.scale.is_finite() && t.scale > 0.0),
             filter: w.filter,
             layer_role: w.layer_role,
+            wetted: w.wetted,
         };
         Node {
             id: w.id,

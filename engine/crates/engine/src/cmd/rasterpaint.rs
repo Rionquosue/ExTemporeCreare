@@ -40,7 +40,7 @@ use super::{CommandSpec, Result, Session, bad, cmd, has_doc};
 mod inkflow;
 mod inkmaps;
 
-pub use inkflow::{InkParams, InkSim};
+pub use inkflow::{InkParams, InkSim, Wetted};
 
 /// The image key prefix that marks a splotch.
 pub const BLOCK_KEY_PREFIX: &str = "paint-block-";
@@ -87,7 +87,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Brush Stroke",
         [],
         None,
-        "{points: [[x, y] | [x, y, pressure 0..1]…] (document points), view: {x, y, width, height} (the view's frame, document points), zoom: screen pixels per point (0.25–64 for a new splotch's resolution), locked?: id (the locked splotch: always painted, grown to take in the view), size: screen px (20; 0.5–5000, the dab's diameter; with locked: the splotch's pixels), hardness?: % (100), spacing?: % (25; 1–1000 of the dab's diameter), flow?: % (100; 1–100), opacity?: % (100; 1–100), pressureSize?: bool (true), color?: \"#rrggbb\" (default: the stroke colour, else the fill colour, else black), ink (all off by default): speedSize?: % (0–100, how much speed thins the dabs), speedFlow?: % (0–100, how much speed lowers their flow), taperIn?, taperOut?: screen px (0–2000, the lengths the stroke tapers over), streamline?: % (0–95, smoothing of the pen's path), pressureFlow?, pressureOpacity?: % (0–100, how much light pressure lowers each dab's flow and opacity), tip?: round|bristle, tipAngleFrom?: fixed|direction|tilt, tipAngle?: degrees, tipRoundness?: % (5–100), grain?: none|paper, grainScale?: % (10–1000), grainStrength?: % (0–100), dryness?: % (0–100, how fast the bristles run dry), wetEdges?: % (0–100); wet ink: inkLoad?: % (0–100, 0 off: the water a dab lays), inkDensity?, absorbency?, spread?, feathering?, fixing?, granulation?, drying?, darkEdge?: % (docs/inkmodel.md)}; a point may also carry [x, y, pressure, time ms, tiltX, tiltY (degrees)] paint one whole stroke as the Brush tool does (begin, add, finish), one undo step → {id, created: bool, width, height}",
+        "{points: [[x, y] | [x, y, pressure 0..1]…] (document points), view: {x, y, width, height} (the view's frame, document points), zoom: screen pixels per point (0.25–64 for a new splotch's resolution), locked?: id (the locked splotch: always painted, grown to take in the view), size: screen px (20; 0.5–5000, the dab's diameter; with locked: the splotch's pixels), hardness?: % (100), spacing?: % (25; 1–1000 of the dab's diameter), flow?: % (100; 1–100), opacity?: % (100; 1–100), pressureSize?: bool (true), color?: \"#rrggbb\" (default: the stroke colour, else the fill colour, else black), speedSize?: % (0–100, how much speed thins the dabs; it and the settings after it are off by default), speedFlow?: % (0–100, how much speed lowers their flow), taperIn?, taperOut?: screen px (0–2000, the lengths the stroke tapers over), streamline?: % (0–95, smoothing of the pen's path), pressureFlow?, pressureOpacity?: % (0–100, how much light pressure lowers each dab's flow and opacity), tip?: round|bristle, tipAngleFrom?: fixed|direction|tilt, tipAngle?: degrees, tipRoundness?: % (5–100), grain?: none|paper, grainScale?: % (10–1000), grainStrength?: % (0–100), dryness?: % (0–100, how fast the bristles run dry), wetEdges?: % (0–100); inkLoad?: % (0–100, the water a dab lays for wet ink, 0 off), inkDensity?, absorbency?, spread?, feathering?, fixing?, granulation?, drying?, darkEdge?: % (docs/inkmodel.md)}; a point may also carry [x, y, pressure, time ms, tiltX, tiltY (degrees)] paint one whole stroke as the Brush tool does (begin, add, finish), one undo step → {id, created: bool, width, height}",
         has_doc,
         stroke_cmd
     )]
@@ -277,12 +277,35 @@ fn dab_cover(d: f64, radius: f64, hardness: f64) -> f64 {
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
+/// What a splotch's image key is followed by to name its paper memory in `Document::images`.
+const WETTED_SUFFIX: &str = "~wet";
+
 /// A splotch's decoded pixels kept between strokes, so painting the same splotch again doesn't
-/// decode it again: its image key, the image bytes they were decoded from, and the pixels.
+/// decode it again: its image key, the image bytes they were decoded from, and the pixels; and its
+/// paper memory's image bytes and pixels, if it has one.
 pub struct Decoded {
     pub key: String,
     pub bytes: Arc<Vec<u8>>,
     pub pixels: image::RgbaImage,
+    pub wetted: Option<(Arc<Vec<u8>>, Arc<Vec<u8>>)>,
+}
+
+/// The paper memories ([`Wetted`]) of the splotches in `layer` (`None`: the document's top
+/// level): where water has been on the layer. `cache` saves decoding the last splotch's again.
+fn wetted_of(doc: &vectorcraft_doc::Document, layer: Option<NodeId>, cache: Option<&Decoded>) -> Vec<Wetted> {
+    let Some(children) = doc.children(layer) else { return Vec::new() };
+    children
+        .iter()
+        .filter_map(|n| {
+            let (_, w, h, xf) = block_of(n)?;
+            let blob = doc.images.get(n.extras().wetted.as_deref()?)?;
+            let pixels = match cache.and_then(|c| c.wetted.as_ref()).filter(|(bytes, _)| Arc::ptr_eq(bytes, &blob.bytes)) {
+                Some((_, px)) => px.clone(),
+                None => Arc::new(image::load_from_memory(&blob.bytes).ok()?.to_luma8().into_raw()),
+            };
+            (pixels.len() == (w as usize) * (h as usize)).then(|| Wetted { pixels, w, h, to_px: xf.inverse() })
+        })
+        .collect()
 }
 
 /// A stroke being painted ([`begin`]), from the pen going down to [`Stroke::finish`].
@@ -327,6 +350,9 @@ pub struct Stroke {
     /// The stroke's wet ink, with wet ink on, and the last sample's time (ms) it has moved on to.
     sim: Option<InkSim>,
     sim_time: Option<f64>,
+    /// The splotch's paper memory (`w` × `h`, 0..255), grown with it: where water has been.
+    /// `None`: it has none and the stroke lays no water.
+    wetted: Option<Vec<u8>>,
 }
 
 /// Smoothstep of `t`, clamped to 0..1.
@@ -505,6 +531,7 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
             (None, image::RgbaImage::new(0, 0), Affine::translate(origin.to_vec2()) * Affine::scale(1.0 / res))
         }
     };
+    let (old_xf, old_w, old_h) = (xf, old.width(), old.height());
     // A new splotch takes in the frame; a locked one grows to take it in when the view goes past it.
     let needed = if target.is_none() || locked.is_some() { Some(xf.inverse().transform_rect_bbox(frame)) } else { None };
     let (x0, y0, x1, y1) = match needed {
@@ -526,7 +553,35 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
     let xf = xf * Affine::translate((x0, y0));
     let size_scale = if locked.is_some() { 1.0 } else { resolution_of(xf) / zoom };
     let tail_cover = if brush.taper_out > 0.0 { vec![0.0; (w as usize) * (h as usize)] } else { Vec::new() };
-    let sim = brush.ink.clone().map(|ink| InkSim::new(ink, w, h, xf, resolution_of(xf)));
+    // Where water has been on the layer, which the wet ink wicks along; the splotch's own memory,
+    // grown with it, takes in what this stroke's water does.
+    let layer = match target {
+        Some(id) => doc.parent_of(id),
+        None => s.doc()?.target_parent().ok().flatten(),
+    };
+    let sources = wetted_of(doc, layer, cache);
+    let own = target.and_then(|id| doc.node(id)).and_then(|n| {
+        let blob = doc.images.get(n.extras().wetted.as_deref()?)?;
+        let _ = blob;
+        sources.iter().find(|m| m.to_px == old_xf.inverse() && m.w == old_w && m.h == old_h)
+    });
+    let wetted = match own {
+        Some(m) => {
+            let mut grown = vec![0u8; (w as usize) * (h as usize)];
+            for y in 0..m.h {
+                let gy = i64::from(y) - y0 as i64;
+                for x in 0..m.w {
+                    let gx = i64::from(x) - x0 as i64;
+                    if gx >= 0 && gy >= 0 && gx < i64::from(w) && gy < i64::from(h) {
+                        grown[(gy as usize) * (w as usize) + gx as usize] = m.pixels[(y as usize) * (m.w as usize) + x as usize];
+                    }
+                }
+            }
+            Some(grown)
+        }
+        None => brush.ink.as_ref().map(|_| vec![0u8; (w as usize) * (h as usize)]),
+    };
+    let sim = brush.ink.clone().map(|ink| InkSim::new(ink, w, h, xf, resolution_of(xf), sources));
     Ok(Stroke {
         target,
         key,
@@ -553,6 +608,7 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         bristles,
         sim,
         sim_time: None,
+        wetted,
     })
 }
 
@@ -869,9 +925,13 @@ impl Stroke {
                 }
             }
         }
+        // The paper remembers where this stroke's water went.
+        if let (Some(sim), Some(map)) = (self.sim.as_ref(), self.wetted.as_mut()) {
+            sim.record_wetted(map, self.w, self.h);
+        }
         let area = if self.sim.is_some() { None } else { self.widen(self.painted) };
         let alphas = area.map(|[x0, y0, x1, y1]| ([x0, y0, x1, y1], self.alphas(x0, y0, x1 - x0, y1 - y0)));
-        let Stroke { target, key, xf, w, h, mut base, brush, .. } = self;
+        let Stroke { target, key, xf, w, h, mut base, brush, wetted, .. } = self;
         for ([x0, y0, x1, _], region) in alphas.iter() {
             let rw = (x1 - x0) as usize;
             for (i, a) in region.iter().enumerate() {
@@ -905,6 +965,17 @@ impl Stroke {
         let parent = st.target_parent()?;
         let bytes = Arc::new(png);
         let kept = bytes.clone();
+        // The paper memory, as a greyscale image the splotch's size.
+        let wet = match wetted.filter(|m| m.iter().any(|v| *v > 0)) {
+            Some(m) => {
+                let img = image::GrayImage::from_raw(w, h, m).ok_or_else(|| bad(C, "the paper memory doesn't match the splotch"))?;
+                let mut png = Vec::new();
+                img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| bad(C, format!("the paper memory can't be written: {e}")))?;
+                Some((Arc::new(png), Arc::new(img.into_raw())))
+            }
+            None => None,
+        };
+        let wet_bytes = wet.as_ref().map(|(png, _)| png.clone());
         let (id, key) = s.edit("Brush", |d, sel| {
             let key = match key.filter(|_| !shared) {
                 Some(k) => k,
@@ -917,17 +988,27 @@ impl Stroke {
                 }
             };
             d.images.insert(key.clone(), ImageBlob { mime: "image/png".into(), bytes, proxy: None });
+            // The paper memory beside the pixels, in the same undo step.
+            let wet_key = wet_bytes.map(|png| {
+                let k = format!("{key}{WETTED_SUFFIX}");
+                d.images.insert(k.clone(), ImageBlob { mime: "image/png".into(), bytes: png, proxy: None });
+                k
+            });
             let image = ImageObject { key: key.clone(), width: w, height: h, xf, link: None, placement: Default::default(), pixels: None };
             match target {
                 Some(id) => {
                     let n = d.node_mut(id).ok_or(crate::EngineError::NoNode(id))?;
                     n.kind = NodeKind::Image(Box::new(image));
+                    if wet_key.is_some() {
+                        n.extras_mut().wetted = wet_key;
+                    }
                     Ok((id, key))
                 }
                 None => {
                     let id = d.alloc_id();
                     let mut n = Node::new(id, NodeKind::Image(Box::new(image)));
                     n.name = Some("Paint".into());
+                    n.extras_mut().wetted = wet_key;
                     d.insert(parent, usize::MAX, n)?;
                     sel.clear();
                     Ok((id, key))
@@ -935,7 +1016,7 @@ impl Stroke {
             }
         })?;
         let answer = json!({ "id": id.0, "created": target.is_none(), "width": w, "height": h });
-        Ok((answer, Decoded { key, bytes: kept, pixels: base }))
+        Ok((answer, Decoded { key, bytes: kept, pixels: base, wetted: wet }))
     }
 }
 
@@ -947,6 +1028,25 @@ fn stroke_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let mut stroke = begin(s, p, None)?;
     stroke.add(&pts);
     Ok(stroke.finish(s)?.0)
+}
+
+/// A straight-alpha RGBA pixel as 0..1.
+fn straight(p: [u8; 4]) -> [f64; 4] {
+    p.map(|v| f64::from(v) / 255.0)
+}
+
+/// Transparent ink letting through `t` per channel over the straight-alpha pixel `base` → the
+/// straight-alpha result: over white it shows the base (over white) times `t`, so ink over ink
+/// darkens and ink over nothing shows the ink alone (`docs/inkmodel.md` §9).
+fn glaze(base: [f64; 4], t: [f64; 3]) -> [f64; 4] {
+    let da = base[3];
+    let m = t[0].min(t[1]).min(t[2]);
+    let oa = (1.0 - m) + da * m;
+    if oa <= 1e-9 {
+        return [0.0; 4];
+    }
+    let c = |k: usize| (((base[k] * da + 1.0 - da) * t[k] - (1.0 - oa)) / oa).clamp(0.0, 1.0);
+    [c(0), c(1), c(2), oa]
 }
 
 #[cfg(test)]
@@ -1110,25 +1210,6 @@ mod tests {
     }
 }
 
-/// A straight-alpha RGBA pixel as 0..1.
-fn straight(p: [u8; 4]) -> [f64; 4] {
-    p.map(|v| f64::from(v) / 255.0)
-}
-
-/// Transparent ink letting through `t` per channel over the straight-alpha pixel `base` → the
-/// straight-alpha result: over white it shows the base (over white) times `t`, so ink over ink
-/// darkens and ink over nothing shows the ink alone (`docs/inkmodel.md` §9).
-fn glaze(base: [f64; 4], t: [f64; 3]) -> [f64; 4] {
-    let da = base[3];
-    let m = t[0].min(t[1]).min(t[2]);
-    let oa = (1.0 - m) + da * m;
-    if oa <= 1e-9 {
-        return [0.0; 4];
-    }
-    let c = |k: usize| (((base[k] * da + 1.0 - da) * t[k] - (1.0 - oa)) / oa).clamp(0.0, 1.0);
-    [c(0), c(1), c(2), oa]
-}
-
 // GLOSSARY
 // - `BLOCK_KEY_PREFIX`: the image key prefix of a splotch, "paint-block-".
 // - `MAX_SIDE`, `MAX_PIXELS`: the largest a splotch may grow (16 384 px a side, 64 Mi pixels).
@@ -1154,6 +1235,8 @@ fn glaze(base: [f64; 4], t: [f64; 3]) -> [f64; 4] {
 // - `reusable`: the topmost splotch covering the view at about the zoom.
 // - `dab_cover`: how much of a pixel a soft or hard round dab covers.
 // - `Decoded`: a splotch's decoded pixels kept between strokes.
+// - `Decoded::wetted`: its paper memory's bytes and pixels. `WETTED_SUFFIX`: a paper memory's key after its splotch's, "~wet". `wetted_of`: the paper memories of a layer's splotches.
+// - `Stroke::wetted`: the splotch's paper memory, grown with it; the stroke's water is added at the release and saved with the pixels in the same undo step.
 // - `Stroke`: a stroke being painted (splotch, pixels, coverage, brush, position along it, the held tail, streamline, speed, direction, tilt, a dry brush's ink).
 // - `ease`: clamped smoothstep. `bristle_at`: a dry brush's ink across the tip. `paint_dab`: paint one dab into a coverage buffer. `union`: two pixel boxes' union.
 // - `begin`: get a stroke and its splotch ready as the pen goes down.

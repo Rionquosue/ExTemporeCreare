@@ -110,6 +110,45 @@ mod tests {
         ok(&cancel(h));
         sessions::destroy(h);
     }
+
+    #[test]
+    fn the_paper_remembers_where_water_has_been() {
+        let h = sessions::create();
+        ok(&crate::calls::execute(h, "file.new", r#"{"width": 400, "height": 400}"#));
+        let view = json!({"x": 0, "y": 0, "width": 200, "height": 100});
+        let wet = |pts: Value| json!({"view": view, "zoom": 2, "size": 16, "color": "#203010", "spacing": 5, "inkLoad": 70, "spread": 30, "darkEdge": 0, "points": pts});
+        let memory = |h: i64| {
+            sessions::with(h, |b| {
+                let st = b.session.doc().unwrap();
+                let mut key = None;
+                st.doc.walk(|n| {
+                    if vectorcraft_engine::cmd::rasterpaint::block_of(n).is_some() {
+                        key = key.take().or_else(|| n.extras().wetted.clone());
+                    }
+                });
+                let key = key?;
+                Some((key.clone(), image::load_from_memory(&st.doc.images.get(&key)?.bytes).ok()?.to_luma8()))
+            })
+            .flatten()
+        };
+        // A wet stroke leaves the paper's memory beside its pixels, wet under the stroke only.
+        ok(&crate::calls::execute(h, "paint.stroke", &wet(json!([[20, 50, 1, 0], [180, 50, 1, 400]])).to_string()));
+        let (key, first) = memory(h).expect("the splotch has a paper memory");
+        let px = |m: &image::GrayImage, x: u32, y: u32| m.get_pixel(x, y).0[0];
+        assert!(px(&first, 200, 100) > 0 && px(&first, 200, 220) == 0, "wet under the stroke only");
+        // It is saved in the file with the layer and read back.
+        let saved = sessions::with(h, |b| etcfile::save_file(&b.session.doc().unwrap().doc)).unwrap();
+        let loaded = etcfile::load_file(&saved).unwrap();
+        assert!(loaded.doc.images.contains_key(&key), "saved with the layer");
+        // A crossing stroke adds to it; undo takes that back.
+        ok(&crate::calls::execute(h, "paint.stroke", &wet(json!([[100, 10, 1, 0], [100, 90, 1, 300]])).to_string()));
+        let (_, second) = memory(h).unwrap();
+        assert!(px(&second, 200, 40) > 0 && px(&second, 200, 100) >= px(&first, 200, 100), "the crossing stroke is remembered too");
+        ok(&crate::calls::execute(h, "edit.undo", "{}"));
+        let (_, undone) = memory(h).unwrap();
+        assert_eq!(undone.as_raw(), first.as_raw(), "undone with its stroke");
+        sessions::destroy(h);
+    }
 }
 
 // GLOSSARY

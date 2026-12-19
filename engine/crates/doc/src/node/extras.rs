@@ -106,6 +106,10 @@ pub struct NodeExtras {
     /// objects the panel doesn't list, or a folder of layers. `None`: a layer made before roles
     /// existed, which the panel treats by its content ([`LayerRole`]).
     pub layer_role: Option<LayerRole>,
+    /// A paint splotch's paper memory (`docs/inkmodel.md` §12): a key into `Document::images`, a
+    /// greyscale image the splotch's size, how wet each pixel of paper has ever been (0 dry, 255
+    /// soaked). Wet ink wicks along it.
+    pub wetted: Option<String>,
 }
 
 /// A layer's role in the Layers panel ([`NodeExtras::layer_role`]).
@@ -169,6 +173,7 @@ pub(super) static NO_EXTRAS: NodeExtras = NodeExtras {
     texture: None,
     filter: None,
     layer_role: None,
+    wetted: None,
 };
 
 /// A node's [`NodeExtras`], if it has any ([`Node::extras`]). Extras that are all unset equal
