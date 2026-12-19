@@ -4,6 +4,94 @@ The mathematical model for the raster Brush's wet ink: how ink laid by the brush
 
 The code is `engine/crates/engine/src/cmd/rasterpaint/inkflow.rs`. The raster Brush uses it when its Load (`inkLoad`) is above 0.
 
+The model has two layers. Ink the brush lays first pools on the paper's surface, where it flows, levels out, darkens at its edges and settles its pigment (S1–S8, built on **Curtis et al. 1997**, *Computer-Generated Watercolor*, §4.2–4.6). The paper absorbs the surface water over time, and that water diffuses through the fibres (§1–7, Wang and Rokne). **The surface layer is not built yet:** in the current code the brush lays ink straight into the paper (§2).
+
+## Surface water (pooling)
+
+The surface layer uses the same cells as the paper (§1). Velocities live on the cell edges (a staggered grid); all other quantities live at cell centres. Curtis writes $u_{i+.5,j}$ for the velocity on the edge between cells $(i,j)$ and $(i+1,j)$. A quantity at a centre or edge where it isn't stored is the mean of its two neighbours, e.g. $p_{i+.5,j} = (p_{i,j} + p_{i+1,j})/2$.
+
+### S1. Quantities
+
+| Symbol | Meaning |
+| --- | --- |
+| $M$ | wet-area mask: 1 where the surface is wet, else 0 |
+| $u, v$ | water velocity in $x$ and $y$, on cell edges |
+| $p$ | surface water at a cell (Curtis's pressure; the depth of the pool) |
+| $g$ | carbon suspended in the surface water |
+| $d$ | carbon deposited in the paper (shared with the paper layer, §6) |
+| $h$ | paper height, $0 < h < 1$: ETC's paper grain |
+| $\mu, \kappa$ | viscosity and viscous drag, 0.1 and 0.01 (Curtis's values) |
+
+### S2. The brush
+
+A dab covering a cell $f$ more, with $u_b$ of the brush's ink left, adds water $W f u_b / b^2$ to $p$ and carbon $\chi$ times that to $g$, and sets $M = 1$ there. This replaces laying ink straight into the paper's reservoir (§2). Where the brush passes over a pool that is still wet ($M$ already 1, from this stroke or one still drying), the new water joins the pool, so strokes laid wet-on-wet mix in the water instead of glazing.
+
+### S3. Moving water (Curtis §4.3)
+
+Each step runs `UpdateVelocities`, `RelaxDivergence` and `FlowOutward`, in that order.
+
+**Velocities** follow the shallow-water equations (Curtis eqs. 1, 2):
+
+$$\frac{\partial u}{\partial t} = -\left(\frac{\partial u^2}{\partial x} + \frac{\partial uv}{\partial y}\right) + \mu \nabla^2 u - \frac{\partial p}{\partial x} - \kappa u$$
+
+$$\frac{\partial v}{\partial t} = -\left(\frac{\partial v^2}{\partial y} + \frac{\partial uv}{\partial x}\right) + \mu \nabla^2 v - \frac{\partial p}{\partial y} - \kappa v$$
+
+The paper's slope first pushes the water downhill, $(u, v) \leftarrow (u, v) - \nabla h$, so it streaks along the paper's texture. The equations are solved forward by Euler steps of $\Delta t = 1 / \lceil \max |u|, |v| \rceil$, so no velocity exceeds one cell a step. On the edge between $(i,j)$ and $(i+1,j)$:
+
+$$A = u_{i,j}^2 - u_{i+1,j}^2 + (uv)_{i+.5,j-.5} - (uv)_{i+.5,j+.5}$$
+
+$$B = u_{i+1.5,j} + u_{i-.5,j} + u_{i+.5,j+1} + u_{i+.5,j-1} - 4u_{i+.5,j}$$
+
+$$u'_{i+.5,j} = u_{i+.5,j} + \Delta t\,(A - \mu B + p_{i,j} - p_{i+1,j} - \kappa u_{i+.5,j})$$
+
+and the same for $v$ with $x$ and $y$ swapped. After each Euler step the velocity on any edge of a cell outside $M$ is set to 0, so the water stays inside the wet area.
+
+**Relaxation** (Curtis §4.3.2): the divergence of the velocity is spread to the neighbours until it is below $\tau$, at most $N$ passes. For each cell, $\delta = \xi\,(u_{i+.5,j} - u_{i-.5,j} + v_{i,j+.5} - v_{i,j-.5})$; then $p_{i,j} \mathrel{+}= \delta$, and the cell's four edge velocities are moved by $\delta$ to cancel it. $N = 50$, $\tau = 0.01$, $\xi = 0.1$. A change anywhere in the pool is felt across it, and the water levels: a pool fed dab by dab evens out instead of keeping each dab's mound.
+
+**Edge darkening** (Curtis §4.3.3): water near the pool's edge evaporates faster, and the interior's water flows outward to replace it, carrying carbon to the edge. This is the flow Deegan et al. 1997 measured in drying drops whose edge is pinned. With $M'$ the mask blurred by a $K \times K$ Gaussian:
+
+$$p \leftarrow p - \eta\,(1 - M')\,M$$
+
+$K = 10$ cells; $\eta$ from the Dark edge setting (S7), 0.01 to 0.05 in Curtis's examples.
+
+### S4. Moving carbon (Curtis §4.4)
+
+The suspended carbon moves with the water. With the same $\Delta t$, each cell sends $\max(0, u_{i+.5,j})\,g_{i,j}$ to its right neighbour, likewise through its other three edges along each outgoing velocity, and loses what it sends.
+
+### S5. Settling (Curtis §4.5)
+
+Carbon settles out of the water into the paper and is lifted back, at rates set by its density $\rho$, staining power $\omega$ and granulation $\gamma$. For each wet cell:
+
+$$\text{down} = g\,(1 - h\gamma)\,\rho, \qquad \text{up} = \frac{d\,(1 + (h - 1)\gamma)\,\rho}{\omega}$$
+
+each clamped so neither $d$ nor $g$ exceeds 1; then $d \mathrel{+}= \text{down} - \text{up}$ and $g \mathrel{+}= \text{up} - \text{down}$. With granulation, carbon settles in the paper's hollows (low $h$) and is lifted from its peaks. Lifting also lets a wet stroke take up carbon already settled where its pool spreads, which blends it.
+
+### S6. Into the paper (Curtis §4.6, with Wang and Rokne's paper)
+
+Each wet cell's paper absorbs surface water at rate $\alpha$: $\Delta = \min(\alpha, p, C - w)$ moves from $p$ into the cell's water $w$, carrying carbon at the pool's concentration $g / p$. Curtis's capillary layer is replaced by Wang and Rokne's: the cells under a pool are the source region (§2), and what the pool gives them is what flows on into the fibres (§3–6). A cell leaves the source region when its pool has gone.
+
+The paper can widen the pool (Curtis's backruns): a cell beside the pool whose paper water exceeds $\sigma C$ joins $M$, so surface water can flow over paper that is already damp. $\sigma = 0.5$.
+
+When a cell's pool is gone, by absorption or evaporation, the carbon still suspended there deposits, $d \mathrel{+}= g$, and the cell leaves $M$.
+
+### S7. Settings
+
+| Setting | Constant | Mapping | Curtis's values |
+| --- | --- | --- | --- |
+| Load | $W$ | water a fully covered cell gets, as §8 | — |
+| Ink density | $\chi$ | carbon per unit of water | — |
+| Absorbency | $\alpha$ | $0.002 + 0.05\,x$ per step (also $p_0$, §8) | — |
+| Fixing | $\omega$ | $1 + 9\,x$ | 1 to 9.3 |
+| Granulation | $\gamma$ | $x$ | 0.08 to 0.91 |
+| Dark edge | $\eta$ | $0.05\,x$ | 0.01 to 0.05 |
+| — | $\rho$ | 0.05 | 0.01 to 0.09 |
+
+The Dark edge setting moves from the paper layer to the pool. Wang and Rokne's boundary balance (§7) is then always applied in full, $\beta' = \beta$: their dark edge comes from treating the laid ink as still, which the pool replaces.
+
+### S8. Time and cost
+
+The surface layer runs on the cells inside the pool's bounding box plus $K$, once per paper step (§11), before the paper's step. Curtis's simulator was not interactive; ETC keeps it live by limiting it to the wet region. A stroke still draws as it is laid, and the pool is shown as it flows.
+
 ## 1. Paper
 
 The paper is a grid of square cells. Each cell is a node, a reservoir that stores the ink flowing into it, joined to its 4 neighbours by edges. Each edge is a pipe, a bundle of capillaries. A cell passes ink on along its edges only once it is full. All cells have the same volume, $C$ (`CAP` = 1).
@@ -105,6 +193,11 @@ The colour intensity is proportional to the carbon density (§6): each channel l
 4. **Flow order:** full cells pass on what reached them, in pressure order (§4). Subtracting evaporation from each edge otherwise has full cells passing on ink they never received.
 5. **Granulation** varies the absorption rate with the paper grain. The paper notes that a randomised absorption rate models percolation, but gives no formula.
 6. **Paper memory** (§9) is not in the paper. It is ETC's wicking.
+7. **The surface layer** (S1–S8) is Curtis et al. 1997's shallow-water layer, not part of Wang and Rokne. Where the two meet, ETC chooses:
+   - absorbed surface water carries the pool's suspended carbon into the paper (Curtis's capillary water carries no pigment);
+   - the paper layer replaces Curtis's capillary layer;
+   - a pool's carbon deposits when its water is gone;
+   - Curtis's colour model (Kubelka–Munk) is not used; §10 stays.
 
 ## 13. Testing
 
@@ -117,10 +210,13 @@ The colour intensity is proportional to the carbon density (§6): each channel l
   - no spread keeps it in place;
   - the dark edge is balanced unless kept;
   - the colour at full density.
+- **Surface layer tests:** water stays inside the wet area; a pool levels out; its edge darkens with Dark edge; carbon follows the flow; granulation settles carbon in the paper's hollows; a wet stroke over a wet pool mixes into it; the pool drains into the paper, and damp paper widens it.
 - **Bridge test:** the paper's memory is saved and survives a save and load.
 - **Replay:** the strokes of the calligraphy video the owner sent (`青梅`), with the pen's path, timing and pressure recovered from the footage, replayed at 2000 × 2000. The ink is compared with the video's by shape (intersection over union of the ink masks), density (mean luminance of the ink against the paper) and texture.
 
 ## References
 
 - Wang, Y., Rokne, J. 2007. Pressure Based Ink Diffusion Model for Real-Time Simulation of Chinese Calligraphy. *Proc. GRAPP 2007*, 271–276.
+- Curtis, C. J., Anderson, S. E., Seims, J. E., Fleischer, K. W., Salesin, D. H. 1997. Computer-Generated Watercolor. *Proc. SIGGRAPH 97*, 421–430.
+- Deegan, R. D., Bakajin, O., Dupont, T. F., Huber, G., Nagel, S. R., Witten, T. A. 1997. Capillary flow as the cause of ring stains from dried liquid drops. *Nature* 389, 827–829.
 - Darcy's law, as used in groundwater hydrology for flow through porous media (Wang and Rokne §5.1).
