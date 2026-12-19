@@ -120,32 +120,36 @@ mod tests {
         let memory = |h: i64| {
             sessions::with(h, |b| {
                 let st = b.session.doc().unwrap();
-                let mut key = None;
+                let mut found = None;
                 st.doc.walk(|n| {
-                    if vectorcraft_engine::cmd::rasterpaint::block_of(n).is_some() {
-                        key = key.take().or_else(|| n.extras().wetted.clone());
+                    if let Some((_, _, _, xf)) = vectorcraft_engine::cmd::rasterpaint::block_of(n) {
+                        found = found.take().or_else(|| n.extras().wetted.clone().map(|k| (k, xf.inverse())));
                     }
                 });
-                let key = key?;
-                Some((key.clone(), image::load_from_memory(&st.doc.images.get(&key)?.bytes).ok()?.to_luma8()))
+                let (key, to_px) = found?;
+                Some((key.clone(), image::load_from_memory(&st.doc.images.get(&key)?.bytes).ok()?.to_luma8(), to_px))
             })
             .flatten()
         };
         // A wet stroke leaves the paper's memory beside its pixels, wet under the stroke only.
         ok(&crate::calls::execute(h, "paint.stroke", &wet(json!([[20, 50, 1, 0], [180, 50, 1, 400]])).to_string()));
-        let (key, first) = memory(h).expect("the splotch has a paper memory");
-        let px = |m: &image::GrayImage, x: u32, y: u32| m.get_pixel(x, y).0[0];
-        assert!(px(&first, 200, 100) > 0 && px(&first, 200, 220) == 0, "wet under the stroke only");
+        let (key, first, to_px) = memory(h).expect("the splotch has a paper memory");
+        // The memory at document point (x, y).
+        let px = |m: &image::GrayImage, x: f64, y: f64| {
+            let q = to_px * vectorcraft_geom::Point::new(x, y);
+            m.get_pixel(q.x as u32, q.y as u32).0[0]
+        };
+        assert!(px(&first, 100.0, 50.0) > 0 && px(&first, 100.0, 95.0) == 0, "wet under the stroke only");
         // It is saved in the file with the layer and read back.
         let saved = sessions::with(h, |b| etcfile::save_file(&b.session.doc().unwrap().doc)).unwrap();
         let loaded = etcfile::load_file(&saved).unwrap();
         assert!(loaded.doc.images.contains_key(&key), "saved with the layer");
         // A crossing stroke adds to it; undo takes that back.
         ok(&crate::calls::execute(h, "paint.stroke", &wet(json!([[100, 10, 1, 0], [100, 90, 1, 300]])).to_string()));
-        let (_, second) = memory(h).unwrap();
-        assert!(px(&second, 200, 40) > 0 && px(&second, 200, 100) >= px(&first, 200, 100), "the crossing stroke is remembered too");
+        let (_, second, _) = memory(h).unwrap();
+        assert!(px(&second, 100.0, 20.0) > 0 && px(&second, 100.0, 50.0) >= px(&first, 100.0, 50.0), "the crossing stroke is remembered too");
         ok(&crate::calls::execute(h, "edit.undo", "{}"));
-        let (_, undone) = memory(h).unwrap();
+        let (_, undone, _) = memory(h).unwrap();
         assert_eq!(undone.as_raw(), first.as_raw(), "undone with its stroke");
         sessions::destroy(h);
     }

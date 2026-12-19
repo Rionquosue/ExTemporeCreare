@@ -22,11 +22,12 @@ import org.json.JSONObject
  * bristles run out of ink (percent); and [wetEdges], how much darker the edges are than the middle
  * (percent).
  *
- * Wet ink (`docs/inkmodel.md`), off while [inkLoad] is 0: the water a dab lays ([inkLoad]), the
- * pigment in it ([inkDensity]), how fast the paper drinks it ([absorbency]), how far it runs in the
- * paper ([spread]), how much the edge follows the fibres ([feathering]), how fast the fibres take
- * the pigment ([fixing]), how much it settles in the paper's tooth ([granulation]), how soon it
- * dries ([drying]) and how strongly the drying edge draws pigment out ([darkEdge]), each percent.
+ * Wet ink (`docs/inkmodel.md`), off while [inkLoad] is 0: the ink a dab lays ([inkLoad]), the
+ * carbon in it ([inkDensity]), the front's capillary suction ([absorbency]), how freely the
+ * capillaries carry it ([spread]), how much the fibre density varies, roughening the edge
+ * ([feathering]), how fast the fibres absorb the carbon ([fixing]), how much that varies with the
+ * paper grain ([granulation]), the evaporation on the way ([drying]) and how much of the dark edge
+ * at the stroke's boundary is kept ([darkEdge]), each percent.
  */
 data class BrushToolSettings(
     val size: Double = 20.0,
