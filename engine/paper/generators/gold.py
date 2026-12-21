@@ -32,7 +32,7 @@ CURVES = {
 }
 DEFAULT_GRADE = 4
 
-def decorate(base, seed, grade=DEFAULT_GRADE):
+def decorate(base, seed, grade=DEFAULT_GRADE, fibres=None):
     rng = np.random.default_rng(seed + 723)
     n = base.shape[0]
     def field(sigma):
@@ -64,6 +64,10 @@ def decorate(base, seed, grade=DEFAULT_GRADE):
     rng = original_rng
     relief = np.interp(relief, LEVELS, CURVES[grade]).astype("f")
     rgb = np.array([226, 222, 219], dtype='f') + relief[:, :, None]
+
+    if fibres is not None:
+        from grain import weave
+        rgb = weave(rgb, fibres).astype('f')
 
     # A torn fragment has angular edges, a dull folded side and a bright facet.
     # Rasterise locally at triple resolution, wrapping the footprint across seams.

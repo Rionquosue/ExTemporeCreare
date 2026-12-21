@@ -11,6 +11,9 @@ target = root.parents[1] / 'crates/doc/src/paper'
 with TemporaryDirectory() as tmp:
     for name in json.loads((root / 'presets.json').read_text()):
         generate(name, tmp, n=512)
+        maps = root.parents[1] / 'crates/engine/src/cmd/rasterpaint/inkflow/maps'
+        maps.mkdir(parents=True, exist_ok=True)
+        (maps / (name+'.bin')).write_bytes((Path(tmp)/'grain.bin').read_bytes())
         rgb = np.asarray(Image.open(Path(tmp) / 'rice-paper.png'))
         height = np.asarray(Image.open(Path(tmp) / 'rice-height.png'))
         # Interleave green reflectance and relief. Warmth is constant per stock.
@@ -20,7 +23,8 @@ with TemporaryDirectory() as tmp:
 from gold import decorate
 green = np.fromfile(target / 'xuan.bin', np.uint8).reshape(512,512,2)[:,:,0]
 base = np.tile(green, (2,2))
-decorate(base[:,:,None].repeat(3,axis=2), 4120).tofile(target / 'gold.rgb')
+fibres = np.fromfile(maps / 'xuan.bin', '<u2').reshape(512,512,2)
+decorate(base[:,:,None].repeat(3,axis=2), 4120, fibres=np.tile(fibres,(2,2,1))).tofile(target / 'gold.rgb')
 
 # GLOSSARY
 # target holds baked seamless tiles for the engine.

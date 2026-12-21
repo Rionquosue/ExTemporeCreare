@@ -105,7 +105,7 @@ EXTEMPORECREARE
 |       |-- for_agents.md
 |       |-- script_structure.md
 |-- engine/
-|   |-- paper/ (paper.py and generators/bake.py, generate.py, gold.py, coldpress.py, xuan.py, presets.json)
+|   |-- paper/ (paper.py and generators/bake.py, generate.py, grain.py, gold.py, coldpress.py, xuan.py, presets.json)
 |   |-- ASSETS.md
 |   |-- ATTRIBUTION.md
 |   |-- Cargo.lock

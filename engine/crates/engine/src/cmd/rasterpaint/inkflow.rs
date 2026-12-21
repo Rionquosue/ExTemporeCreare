@@ -19,6 +19,7 @@ use std::sync::Arc;
 use vectorcraft_geom::{Affine, Point};
 
 use vectorcraft_doc::paper::PaperStock;
+mod grain;
 
 /// The ink's settings, each 0..1 unless noted (`docs/inkmodel.md` §8).
 #[derive(Clone, Debug)]
@@ -85,7 +86,7 @@ const TOUCHED: u8 = 16;
 const NONE: u32 = u32::MAX;
 
 /// The paper at one cell: the fibre density of its east and south edges (eq. 1), its own fibre
-/// density (the mean of its 4 edges), the paper's grain, and how wet it has ever been (0..1).
+/// uptake (mean density scaled by fibre size and depth), the paper's grain, and how wet it has ever been (0..1).
 #[derive(Clone, Copy, Default)]
 struct Paper {
     e: f32,
@@ -125,6 +126,7 @@ pub struct Wetted {
 pub struct InkSim {
     p: InkParams,
     k: Constants,
+    fibres: grain::Grain,
     /// Splotch pixels a cell, the splotch's size in cells, and its pixels → document map.
     b: u32,
     gw: i64,
@@ -225,6 +227,7 @@ impl InkSim {
         let b = ((px_per_point * FIBRE_POINTS).floor() as u32).max(1);
         let (gw, gh) = (i64::from(w).div_euclid(i64::from(b)) + 1, i64::from(h).div_euclid(i64::from(b)) + 1);
         InkSim {
+            fibres: grain::Grain::new(p.stock, xf),
             p,
             k,
             b,
@@ -282,7 +285,10 @@ impl InkSim {
                 (x >= 0.0 && y >= 0.0 && x < f64::from(m.w) && y < f64::from(m.h)).then(|| f32::from(m.pixels[(y as usize) * (m.w as usize) + x as usize]) / 255.0)
             })
             .fold(0.0, f32::max);
-        Paper { e, s, den: (e + s + west + north) / 4.0, grain, mem }
+        // Each shared edge has one owner. Cache squared density times
+        // directional mobility here, outside the iterative pressure solve.
+        let [east, south, uptake] = self.fibres.sample(at);
+        Paper { e: e * e * east, s: s * s * south, den: uptake * (e + s + west + north) * 0.25, grain, mem }
     }
 
     /// Hold the cells covering splotch pixels (`x0`, `y0`)–(`x1`, `y1`) and a margin round them.
@@ -450,14 +456,14 @@ impl InkSim {
     /// The conductance c = K·S/L of the edge from cell `i` to its neighbour `j` in direction `d`
     /// (eq. 10): K and S linear in the edge's fibre density, L one cell; wetted paper carries more.
     fn conductance(&self, i: usize, j: usize, d: usize) -> f32 {
-        let rho = match d {
+        let mobility = match d {
             0 => self.cells[i].paper.e,
             1 => self.cells[i].paper.s,
             2 => self.cells[j].paper.e,
             _ => self.cells[j].paper.s,
         };
         let mem = 0.5 * (self.cells[i].paper.mem + self.cells[j].paper.mem);
-        self.k.k0 * rho * rho * (1.0 + (WICK - 1.0) * mem)
+        self.k.k0 * mobility * (1.0 + (WICK - 1.0) * mem)
     }
 
     /// A fresh visit stamp.
@@ -967,6 +973,14 @@ mod tests {
     /// How far the ink reached at angle `a` degrees.
     fn reach_at(sim: &InkSim, a: f64) -> f32 {
         (20..99).find(|r| at(sim, f64::from(*r), a) < 0.005).unwrap_or(99) as f32
+    }
+
+    #[test]
+    fn a_round_dab_wicks_further_along_the_press() {
+        let sim = disc(InkParams { feathering: 0.0, ..params() });
+        let width = reach_at(&sim,0.) + reach_at(&sim,180.);
+        let height = reach_at(&sim,90.) + reach_at(&sim,270.);
+        assert!(height > width, "wet disc diameter {width} x {height}");
     }
 
     #[test]

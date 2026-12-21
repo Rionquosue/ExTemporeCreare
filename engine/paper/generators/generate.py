@@ -4,16 +4,23 @@ import sys
 import numpy as np
 from PIL import Image
 import xuan
+from grain import grain_map, weave
 from gold import CURVES, DEFAULT_GRADE, decorate
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from paper import paper
 def generate(preset,dest,seed=4120,n=2000,grade=DEFAULT_GRADE):
  dest=Path(dest)
+ _sheet('xuan' if preset == 'gold' else preset, dest, seed, n)
+ height=np.asarray(Image.open(dest/'rice-height.png'))
+ fibres=grain_map(height,preset,seed)
+ fibres.tofile(dest/'grain.bin')
+ sheet=dest/'rice-paper.png'
+ surface=weave(np.asarray(Image.open(sheet)), fibres)
  if preset == 'gold':
-  generate('xuan', dest, seed, n)
-  sheet = dest / 'rice-paper.png'
-  Image.fromarray(decorate(np.asarray(Image.open(sheet)), seed, grade)).save(sheet)
-  return
+  surface=decorate(surface, seed, grade, fibres)
+ Image.fromarray(surface).save(sheet)
+
+def _sheet(preset,dest,seed,n):
  xuan.generate(preset,dest,n=n,seed=seed)
  if preset in ("cotton","fine","felt"): return
  _,h=paper(n=n,seed=seed)
