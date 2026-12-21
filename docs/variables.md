@@ -146,3 +146,5 @@ Stored keys, paths, constants and identifiers.
 - `paint.stroke.momentum` controls wet bristle momentum from 0 to 100 percent, default 100. `etc_ink::Settings` uses a fraction, with `decay_ms` of 120 ms at unit uptake. Transport runs every 15 ms on 8 × 8 tiles. The 8 bundles each contain 10 reservoir segments.
 
 - Wet transport trials in `etc_ink::Settings` use `entrainment`, `storage`, `pooling` and `mixing` for capillary pigment carriage, retained water, depth-dependent binding and concentration exchange. `pressure_curve` and `width` calibrate the inferred dab radius. Neutral values in order are 1, 0, 0, 1, 1 and 1.
+
+- Wet bristle geometry in `etc_ink::Settings` uses `tip_trim` at 10% pressure and `belly_gain` at 28%, returning to the original radius at 60%. `light_release` reduces transfer below 20% pressure. `flex` moves contact along the shaft by a fraction of the radius as the tuft opens. All four default to zero.

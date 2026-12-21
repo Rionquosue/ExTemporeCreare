@@ -24,6 +24,12 @@ pub struct Settings {
     /// Increase in adsorption rate in deep surface pools.
     pub pooling: f64,
     pub mixing: f64,
+    /// Contact response below the belly of the brush. Neutral values are zero.
+    pub tip_trim: f64,
+    pub belly_gain: f64,
+    pub light_release: f64,
+    /// Signed tip displacement along the shaft in contact radii.
+    pub flex: f64,
     pub pressure_curve: f64,
     pub width: f64,
 }
@@ -49,11 +55,44 @@ impl Default for Settings {
             storage: 0.,
             pooling: 0.,
             mixing: 1.,
+            tip_trim: 0.,
+            belly_gain: 0.,
+            light_release: 0.,
+            flex: 0.,
             pressure_curve: 1.,
             width: 1.,
         }
     }
 }
+impl Settings {
+    // Piecewise-linear pressure remap with continuous, monotone contact
+    // through the fine tip, opening tuft and full body of the brush.
+    fn contact(&self, pressure: f64) -> (f64, f64) {
+        let p = pressure.clamp(0., 1.);
+        let tip = 0.1 * (1. - self.tip_trim.clamp(-0.25, 0.85));
+        let belly = 0.28 * (1. + self.belly_gain.clamp(-0.25, 0.25));
+        let mapped = if p <= 0.1 {
+            p * tip / 0.1
+        } else if p < 0.28 {
+            tip + (belly - tip) * (p - 0.1) / 0.18
+        } else if p < 0.6 {
+            belly + (0.6 - belly) * (p - 0.28) / 0.32
+        } else {
+            p
+        };
+        let ratio = if self.tip_trim == 0. && self.belly_gain == 0. {
+            1.
+        } else if p > 0. {
+            mapped / p
+        } else {
+            tip / 0.1
+        };
+        let t = (p / 0.2).min(1.);
+        let transfer = 1. - self.light_release.clamp(0., 1.) * (1. - t * t * (3. - 2. * t));
+        (ratio, transfer)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Reservoir {
     water: f64,
@@ -478,9 +517,11 @@ impl Sheet {
             self.advance(a.time + dt * t - self.time, p);
             let pressure = a.pressure + (b.pressure - a.pressure) * t;
             self.brush.advance(dt / n as f64, pressure, vel, false, s);
-            let x = a.x + dx * t;
-            let y = a.y + dy * t;
-            let r = (a.radius + (b.radius - a.radius) * t).max(0.5);
+            let (ratio, transfer) = s.contact(pressure);
+            let r = ((a.radius + (b.radius - a.radius) * t) * ratio).max(0.5);
+            let bend = s.flex.clamp(-0.3, 0.3) * r * (1. - self.brush.splay);
+            let x = a.x + dx * t + bend * cs;
+            let y = a.y + dy * t + bend * sn;
             for yy in (y - r) as usize..=((y + r) as usize).min(self.height - 1) {
                 for xx in (x - r) as usize..=((x + r) as usize).min(self.width - 1) {
                     let rx = (xx as f64 + 0.5 - x) / r;
@@ -524,7 +565,8 @@ impl Sheet {
                         * (0.97 + 0.20 * (c.grain as f64 - 0.5))
                         * squeeze
                         * (1. - 0.528 * wet)
-                        * s.load;
+                        * s.load
+                        * transfer;
                     let (water, ink) = brush.draw(bundle, level, demand);
                     if water <= 0. {
                         continue;
@@ -566,3 +608,31 @@ impl Sheet {
 }
 // Glossary: Sheet owns one layer. Reservoir is one bristle segment.
 // Cell stores mobile c, fixed bound, water w and conservative flux deltas.
+
+#[cfg(test)]
+mod contact_tests {
+    use super::*;
+    #[test]
+    fn pressure_remap_preserves_order_and_body() {
+        for trim in [-0.25, 0., 0.85] {
+            for gain in [-0.25, 0., 0.25] {
+                let s = Settings {
+                    tip_trim: trim,
+                    belly_gain: gain,
+                    light_release: 1.,
+                    ..Default::default()
+                };
+                let mut last = 0.;
+                for k in 0..=1000 {
+                    let p = k as f64 / 1000.;
+                    let (ratio, transfer) = s.contact(p);
+                    assert!(p * ratio >= last && (0.0..=1.).contains(&transfer));
+                    if p >= 0.6 {
+                        assert_eq!((ratio, transfer), (1., 1.));
+                    }
+                    last = p * ratio;
+                }
+            }
+        }
+    }
+}
