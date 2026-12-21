@@ -26,6 +26,13 @@ pub struct Settings {
     pub mixing: f64,
     /// Contact response below the belly of the brush. Neutral values are zero.
     pub tip_trim: f64,
+    pub fan: f64,
+    pub open_ms: f64,
+    pub lift_ms: f64,
+    pub lag_gain: f64,
+    pub rebound_ms: f64,
+    pub refill_rate: f64,
+    pub contact_depth: f64,
     pub belly_gain: f64,
     pub light_release: f64,
     /// Signed tip displacement along the shaft in contact radii.
@@ -56,6 +63,13 @@ impl Default for Settings {
             pooling: 0.,
             mixing: 1.,
             tip_trim: 0.,
+            fan: 0.,
+            open_ms: 24.,
+            lift_ms: 48.,
+            lag_gain: 0.115,
+            rebound_ms: 42.,
+            refill_rate: 0.029,
+            contact_depth: 3.8,
             belly_gain: 0.,
             light_release: 0.,
             flex: 0.,
@@ -149,11 +163,20 @@ impl Brush {
         let n = (ms.min(2000.) / 2.).ceil().max(1.) as usize;
         let dt = ms.min(2000.) / n as f64;
         for _ in 0..n {
-            self.splay += (p - self.splay) * (1. - (-dt / if lift { 48. } else { 24. }).exp());
+            self.splay += (p - self.splay)
+                * (1.
+                    - (-dt
+                        / if lift {
+                            s.lift_ms.max(1.)
+                        } else {
+                            s.open_ms.max(1.)
+                        })
+                    .exp());
             self.geometry();
             for (d, value) in v.into_iter().enumerate() {
                 let dv = (value - self.velocity[d]) * (1. - (-dt / 23.).exp());
-                self.lag[d] = (self.lag[d] * (-dt / 42.).exp() - 0.115 * dv).clamp(-0.38, 0.38);
+                self.lag[d] = (self.lag[d] * (-dt / s.rebound_ms.max(1.)).exp() - s.lag_gain * dv)
+                    .clamp(-0.38, 0.38);
                 self.velocity[d] += dv;
             }
             for row in &mut self.rows {
@@ -161,7 +184,7 @@ impl Brush {
                     let (left, right) = row.split_at_mut(j + 1);
                     let a = &mut left[j];
                     let c = &mut right[0];
-                    let speed = 0.029
+                    let speed = s.refill_rate
                         * a.gap.min(c.gap).powi(2)
                         * a.cap.min(c.cap)
                         * (c.pressure() - a.pressure());
@@ -522,12 +545,15 @@ impl Sheet {
             let bend = s.flex.clamp(-0.3, 0.3) * r * (1. - self.brush.splay);
             let x = a.x + dx * t + bend * cs;
             let y = a.y + dy * t + bend * sn;
-            for yy in (y - r) as usize..=((y + r) as usize).min(self.height - 1) {
-                for xx in (x - r) as usize..=((x + r) as usize).min(self.width - 1) {
+            // Spread across the shaft follows the tuft, including its relaxation.
+            let aspect = b.aspect * (1. + s.fan.clamp(-0.5, 0.6) * self.brush.splay);
+            let extent = r * aspect.max(1.);
+            for yy in (y - extent) as usize..=((y + extent) as usize).min(self.height - 1) {
+                for xx in (x - extent) as usize..=((x + extent) as usize).min(self.width - 1) {
                     let rx = (xx as f64 + 0.5 - x) / r;
                     let ry = (yy as f64 + 0.5 - y) / r;
                     let u = rx * cs + ry * sn;
-                    let v = (ry * cs - rx * sn) / b.aspect;
+                    let v = (ry * cs - rx * sn) / aspect;
                     if u * u + v * v >= 1. {
                         continue;
                     }
@@ -554,7 +580,8 @@ impl Sheet {
                     }
                     let brush = &mut self.brush;
                     let bundle = (((v + 1.) * 4.) as usize).min(7);
-                    let level = (((u + 1.) * 0.5 * (1. + 3.8 * brush.splay)) as usize).min(9);
+                    let level =
+                        (((u + 1.) * 0.5 * (1. + s.contact_depth * brush.splay)) as usize).min(9);
                     let squeeze = (1.
                         + 0.7 * (pressure - brush.splay)
                         + brush.lag[0] * rx

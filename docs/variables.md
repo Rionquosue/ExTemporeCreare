@@ -148,3 +148,5 @@ Stored keys, paths, constants and identifiers.
 - Wet transport trials in `etc_ink::Settings` use `entrainment`, `storage`, `pooling` and `mixing` for capillary pigment carriage, retained water, depth-dependent binding and concentration exchange. `pressure_curve` and `width` calibrate the inferred dab radius. Neutral values in order are 1, 0, 0, 1, 1 and 1.
 
 - Wet bristle geometry in `etc_ink::Settings` uses `tip_trim` at 10% pressure and `belly_gain` at 28%, returning to the original radius at 60%. `light_release` reduces transfer below 20% pressure. `flex` moves contact along the shaft by a fraction of the radius as the tuft opens. All four default to zero.
+
+- Wet bristle controls in `etc_ink::Settings` include lateral `fan`, `open_ms`, `lift_ms`, `lag_gain`, `rebound_ms`, `refill_rate` and `contact_depth`. The original values are 0, 24, 48, 0.115, 42, 0.029 and 3.8 respectively.
