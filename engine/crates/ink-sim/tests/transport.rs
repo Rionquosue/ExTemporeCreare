@@ -115,3 +115,38 @@ fn crossing_tiles_and_fibres() {
     assert!(a.pixel(8, 7, true).0 > 0. && a.pixel(7, 8, true).0 > 0.);
 }
 // Flat isolates transport from variations in the paper.
+
+#[test]
+fn seepage_can_leave_pigment_behind() {
+    for (entrainment, carries) in [(0., false), (1., true)] {
+        let mut s = Sheet::new(
+            16,
+            16,
+            Settings {
+                entrainment,
+                mixing: 0.,
+                pooling: 6.,
+                storage: 0.05,
+                ..Default::default()
+            },
+        );
+        s.push(
+            Sample {
+                y: 7.5,
+                radius: 0.5,
+                ..point(7.5, 0.)
+            },
+            true,
+            &mut Flat,
+            &TIP,
+        );
+        s.advance(15., &mut Flat);
+        let (mass, _, _, wet) = s.pixel(8, 7, true);
+        assert!(wet);
+        assert_eq!(mass > 0., carries);
+        s.advance(2000., &mut Flat);
+        for (out, total) in s.deposited.into_iter().zip(s.totals()) {
+            assert!((out - total).abs() < 1e-5);
+        }
+    }
+}

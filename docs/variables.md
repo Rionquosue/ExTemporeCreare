@@ -144,3 +144,5 @@ Stored keys, paths, constants and identifiers.
 - Dial grip: hold and drag; offset kept as `dialX`, `dialY` (dp) in `panel-layout`, within 60 % of the screen; reset by Reset panel layout. Stepper: previous and next tool buttons beside the readout. Touch targets 44 dp.
 
 - `paint.stroke.momentum` controls wet bristle momentum from 0 to 100 percent, default 100. `etc_ink::Settings` uses a fraction, with `decay_ms` of 120 ms at unit uptake. Transport runs every 15 ms on 8 × 8 tiles. The 8 bundles each contain 10 reservoir segments.
+
+- Wet transport trials in `etc_ink::Settings` use `entrainment`, `storage`, `pooling` and `mixing` for capillary pigment carriage, retained water, depth-dependent binding and concentration exchange. `pressure_curve` and `width` calibrate the inferred dab radius. Neutral values in order are 1, 0, 0, 1, 1 and 1.

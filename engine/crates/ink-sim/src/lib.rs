@@ -17,6 +17,15 @@ pub struct Settings {
     pub drying: f64,
     pub uptake: f64,
     pub edge: f64,
+    /// Fraction of suspended pigment carried by capillary seepage.
+    pub entrainment: f64,
+    /// Water held locally before lateral seepage, in deposited water units.
+    pub storage: f64,
+    /// Increase in adsorption rate in deep surface pools.
+    pub pooling: f64,
+    pub mixing: f64,
+    pub pressure_curve: f64,
+    pub width: f64,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -36,6 +45,12 @@ impl Default for Settings {
             drying: 1.,
             uptake: 1.,
             edge: 0.,
+            entrainment: 1.,
+            storage: 0.,
+            pooling: 0.,
+            mixing: 1.,
+            pressure_curve: 1.,
+            width: 1.,
         }
     }
 }
@@ -330,7 +345,10 @@ impl Sheet {
                 let push = a.flow[axis] * if d % 2 == 0 { -1. } else { 1. };
                 let l = self.open(xx, yy, p);
                 let b = self.cells[l];
-                let diff = (a.w - b.w).max(0.);
+                // The pore reservoir holds water against lateral flow. A moving
+                // surface film can still carry its suspended load over a dry edge.
+                let capacity = s.storage as f32 * a.bed[2];
+                let diff = (a.w - b.w.max(capacity)).max(0.);
                 if diff == 0. && push <= 0. {
                     continue;
                 }
@@ -349,10 +367,14 @@ impl Sheet {
                 } else {
                     0.
                 };
-                let dv = f.min(0.17 - fraction * 0.25) * diff + adv * a.w;
-                let mut dc = dv * a.c / a.w;
+                let seep = f.min(0.17 - fraction * 0.25) * diff;
+                let dv = seep + adv * a.w;
+                let mut dc = (seep * s.entrainment.clamp(0., 1.) as f32 + adv * a.w) * a.c / a.w;
                 if diff > 0. && b.w > 0.02 {
-                    dc += 0.0525 * b.w * (a.c / a.w - b.c / b.w).max(0.);
+                    dc += 0.0525
+                        * s.mixing.clamp(0., 1.) as f32
+                        * b.w
+                        * (a.c / a.w - b.c / b.w).max(0.);
                 }
                 self.cells[i].dw -= dv;
                 self.cells[l].dw += dv;
@@ -389,7 +411,13 @@ impl Sheet {
             let fix = if a.w < 0.004 {
                 a.c
             } else {
-                a.c * (1. - (-0.0072 * (0.55 + a.grain) * a.bed[2] * s.fixing as f32).exp())
+                a.c * (1.
+                    - (-0.0072
+                        * (0.55 + a.grain)
+                        * a.bed[2]
+                        * s.fixing as f32
+                        * (1. + s.pooling as f32 * a.w.min(2.).powi(2)))
+                    .exp())
             };
             a.c -= fix;
             a.bound += fix;
@@ -426,7 +454,11 @@ impl Sheet {
         }
         self.time = target;
     }
-    pub fn push(&mut self, b: Sample, down: bool, p: &mut impl Paper, tip: &[f32]) {
+    pub fn push(&mut self, mut b: Sample, down: bool, p: &mut impl Paper, tip: &[f32]) {
+        b.radius *= self.settings.width
+            * b.pressure
+                .clamp(0.01, 1.)
+                .powf(self.settings.pressure_curve - 1.);
         let s = self.settings;
         if down || self.last.is_none() {
             self.stroke += 1;
