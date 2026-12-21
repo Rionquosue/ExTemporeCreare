@@ -41,7 +41,7 @@ def decorate(base, seed, grade=DEFAULT_GRADE, fibres=None):
 
     # Soften the bleached pulp and add narrow, broken fibre shadows.
     g = gaussian_filter(base[:, :, 1].astype('f'), 1.03, mode="wrap")
-    fibre = field((3.0, .65))
+    fibre = field((1.72, .94))
     relief = 2.30 * (g - g.mean()) / g.std() + 1.5 * fibre
     relief -= 6.0 * np.maximum(-fibre - 1.45, 0)**2
     relief += .72 * field(15)
@@ -52,7 +52,7 @@ def decorate(base, seed, grade=DEFAULT_GRADE, fibres=None):
     original_rng = rng
     rng = np.random.default_rng(seed + 2891)
     mass = field((92, 68))
-    floc = field((10, 9))
+    floc = field((7, 7))
     tooth = np.clip(.78 + .32 * mass + .17 * floc, .48, 1.65)
     bundles = np.maximum(field((5.2, 1.3)) + .32 * floc - 1.65, 0)
     knots = np.maximum(field((6.5, 4.0)) + .45 * floc - 2.18, 0)
@@ -60,7 +60,17 @@ def decorate(base, seed, grade=DEFAULT_GRADE, fibres=None):
     # grain amplitude and band-limit after modulation and nonlinear shaping.
     fine = grain_band(relief * tooth, GRAIN)
     pulp = grain_band(.55 * floc - 6.7 * bundles**1.6 - 11.0 * knots**1.4, PULP)
-    relief = .96 * fine + 1.25 * pulp + 2.36 * mass + 1.67 * floc
+    # One broad, vertically stretched octave sets the footprint of a bundle.
+    # Clamp both ends, then ease the transition to avoid hard patch outlines.
+    zone = np.clip((field((36, 11)) + .12) / 1.13, 0, 1)
+    zone = zone * zone * (3 - 2 * zone)
+    # Short broken strands share a longer envelope. Keep a quiet grain floor
+    # outside it and leave the foil stream and the transport maps untouched.
+    strand = field((7, 1.35))
+    ridge = np.roll(strand, 2, axis=1) - strand
+    strand = grain_band(1.5 * ridge - 5.1 * np.maximum(strand - .75, 0)**1.5, PULP)
+    detail = (.40 + .74 * zone) * fine + (.44 + .84 * zone) * pulp
+    relief = detail + zone * strand + 1.30 * mass + 1.46 * floc
     rng = original_rng
     relief = np.interp(relief, LEVELS, CURVES[grade]).astype("f")
     rgb = np.array([226, 222, 219], dtype='f') + relief[:, :, None]
