@@ -16,5 +16,11 @@ with TemporaryDirectory() as tmp:
         # Interleave green reflectance and relief. Warmth is constant per stock.
         np.stack([rgb[:,:,1],height >> 8],axis=-1).astype('uint8').tofile(target / (name+'.bin'))
 
+# Use a longer repeat for the scattered foil while retaining the Fine Xuan relief.
+from gold import decorate
+green = np.fromfile(target / 'xuan.bin', np.uint8).reshape(512,512,2)[:,:,0]
+base = np.tile(green, (2,2))
+decorate(base[:,:,None].repeat(3,axis=2), 4120).tofile(target / 'gold.rgb')
+
 # GLOSSARY
 # target holds baked seamless tiles for the engine.

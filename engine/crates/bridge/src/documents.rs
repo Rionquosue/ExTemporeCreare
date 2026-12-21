@@ -154,6 +154,7 @@ mod tests {
         let felt = stroke("felt","document");
         assert!(felt == stroke("blank","felt"));
         assert!(soft != felt);
+        assert!(stroke("gold","document") == stroke("blank","xuan"));
     }
 
     #[test]
@@ -163,7 +164,7 @@ mod tests {
         let draw = || calls::render(h,0.,0.,64,64,1.).unwrap();
         let blank = draw();
         let mut seen = Vec::new();
-        for paper in ["soft","xuan","yunlong","fine","cotton","felt"] {
+        for paper in ["soft","xuan","gold","yunlong","fine","cotton","felt"] {
             ok(&calls::execute(h, "document.setup", &json!({"paper":paper}).to_string()));
             let pixels = draw();
             assert!(pixels != blank);

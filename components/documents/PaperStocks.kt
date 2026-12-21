@@ -4,6 +4,7 @@ object PaperStocks {
     val papers = linkedMapOf(
         "soft" to "Soft Xuan",
         "xuan" to "Fine Xuan",
+        "gold" to "Gold Fleck Xuan",
         "yunlong" to "Yunlong",
         "cotton" to "Cold press · Cotton",
         "fine" to "Cold press · Fine grain",

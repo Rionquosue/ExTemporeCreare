@@ -4,10 +4,16 @@ import sys
 import numpy as np
 from PIL import Image
 import xuan
+from gold import CURVES, DEFAULT_GRADE, decorate
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from paper import paper
-def generate(preset,dest,seed=4120,n=2000):
+def generate(preset,dest,seed=4120,n=2000,grade=DEFAULT_GRADE):
  dest=Path(dest)
+ if preset == 'gold':
+  generate('xuan', dest, seed, n)
+  sheet = dest / 'rice-paper.png'
+  Image.fromarray(decorate(np.asarray(Image.open(sheet)), seed, grade)).save(sheet)
+  return
  xuan.generate(preset,dest,n=n,seed=seed)
  if preset in ("cotton","fine","felt"): return
  _,h=paper(n=n,seed=seed)
@@ -19,8 +25,11 @@ def generate(preset,dest,seed=4120,n=2000):
 if __name__=='__main__':
  import argparse
  p=argparse.ArgumentParser(description=__doc__)
- p.add_argument('preset',choices=['soft','xuan','yunlong','cotton','fine','felt']);p.add_argument('folder');p.add_argument('--seed',type=int,default=4120)
- a=p.parse_args();generate(a.preset,a.folder,a.seed)
+ p.add_argument('preset',choices=['soft','xuan','gold','yunlong','cotton','fine','felt']);p.add_argument('folder');p.add_argument('--seed',type=int,default=4120)
+ p.add_argument('--grade', type=int, choices=tuple(CURVES), help='Gold Fleck Xuan levels curve, 1 (soft) to 4 (strong)')
+ a=p.parse_args()
+ if a.grade is not None and a.preset != 'gold': p.error('--grade applies only to gold')
+ generate(a.preset,a.folder,a.seed,grade=a.grade or DEFAULT_GRADE)
 
 # GLOSSARY
 # generate writes a stock’s display and simulation maps.

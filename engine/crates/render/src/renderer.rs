@@ -279,18 +279,16 @@ impl Renderer {
         ctx.set_aliasing_threshold(opts.anti_alias.threshold());
         self.raster = raster_settings(opts);
         if let Some(stock) = f.doc.setup.paper.filter(|_| !opts.outline && opts.mask_view.is_none()) {
-            use vectorcraft_doc::paper::PaperStock;
             use vello_cpu::color::PremulRgba8;
             use std::sync::OnceLock;
-            static DISPLAY: [OnceLock<Arc<Pixmap>>; 6] = [const { OnceLock::new() }; 6];
+            static DISPLAY: [OnceLock<Arc<Pixmap>>; 7] = [const { OnceLock::new() }; 7];
             let make = || {
-                let (warm, cool) = stock.tint();
-                let pixels = stock.tile().chunks_exact(2).map(|pair| {
-                    let g = pair[0];
-                    let [r,g,b,a] = f.ink.fixed8([g.saturating_add(warm),g,g.saturating_sub(cool),255]);
+                let side = stock.display_side() as u16;
+                let pixels = stock.display_pixels().map(|[r,g,b]| {
+                    let [r,g,b,a] = f.ink.fixed8([r,g,b,255]);
                     PremulRgba8 { r,g,b,a }
                 }).collect();
-                Arc::new(Pixmap::from_parts(pixels, PaperStock::SIDE as u16, PaperStock::SIDE as u16))
+                Arc::new(Pixmap::from_parts(pixels, side, side))
             };
             let tile = if matches!(f.ink, Ink::Display) {
                 DISPLAY[stock as usize].get_or_init(make).clone()
