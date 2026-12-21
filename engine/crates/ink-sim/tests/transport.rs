@@ -150,3 +150,35 @@ fn seepage_can_leave_pigment_behind() {
         }
     }
 }
+
+#[test]
+fn a_pinned_front_filters_colour_but_allows_water() {
+    for pinning in [0., 1.] {
+        let mut s = Sheet::new(
+            16,
+            16,
+            Settings {
+                pinning,
+                coating: 0.6,
+                ..Default::default()
+            },
+        );
+        s.push(
+            Sample {
+                y: 7.5,
+                radius: 0.5,
+                ..point(7.5, 0.)
+            },
+            true,
+            &mut Flat,
+            &TIP,
+        );
+        s.advance(45., &mut Flat);
+        let (m, _, _, wet) = s.pixel(8, 7, true);
+        assert!(wet);
+        assert_eq!(m > 0., pinning == 0.);
+        for (out, total) in s.deposited.into_iter().zip(s.totals()) {
+            assert!((out - total).abs() < 1e-5);
+        }
+    }
+}

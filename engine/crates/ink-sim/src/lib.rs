@@ -33,6 +33,10 @@ pub struct Settings {
     pub rebound_ms: f64,
     pub refill_rate: f64,
     pub contact_depth: f64,
+    /// Filtration at the edge of a pigmented film. Water can wick ahead.
+    pub pinning: f64,
+    /// Fraction of fine paper relief filled as a wash coats the fibres.
+    pub coating: f64,
     pub belly_gain: f64,
     pub light_release: f64,
     /// Signed tip displacement along the shaft in contact radii.
@@ -70,6 +74,8 @@ impl Default for Settings {
             rebound_ms: 42.,
             refill_rate: 0.029,
             contact_depth: 3.8,
+            pinning: 0.,
+            coating: 0.,
             belly_gain: 0.,
             light_release: 0.,
             flex: 0.,
@@ -255,6 +261,14 @@ struct Cell {
     listed: bool,
     reached: bool,
 }
+impl Cell {
+    fn depth(&self, mass: f32, coating: f64) -> f32 {
+        // As fibre valleys fill, fine relief modulates density less. Preserve
+        // the larger optical variation from local pigment mass and pooling.
+        let fill = coating.clamp(0., 1.) as f32 * (mass * self.bed[2] * 1.6).clamp(0., 1.);
+        2.55 * (self.tooth + fill * (1. - self.tooth)) * mass
+    }
+}
 #[derive(Clone, Copy)]
 pub struct Sample {
     pub x: f64,
@@ -351,7 +365,10 @@ impl Sheet {
         let mass = a.c + a.bound;
         (
             mass,
-            2.55 * a.tooth * if final_mass { mass } else { a.developed },
+            a.depth(
+                if final_mass { mass } else { a.developed },
+                self.settings.coating,
+            ),
             a.stroke != 0,
             a.reached,
         )
@@ -438,6 +455,14 @@ impl Sheet {
                         * b.w
                         * (a.c / a.w - b.c / b.w).max(0.);
                 }
+                // A continuous pigment film exchanges suspended colour freely.
+                // Across its contact line, fibres strain pigment from the water.
+                // Retain the rejected mass in the donor. The two fluxes still
+                // use equal and opposite increments on both sides of the face.
+                if s.pinning > 0. {
+                    let film = ((b.bound + b.c) * 2.5 * b.bed[2]).clamp(0., 1.);
+                    dc *= 1. - s.pinning.min(1.) as f32 * (1. - film * film * (3. - 2. * film));
+                }
                 self.cells[i].dw -= dv;
                 self.cells[l].dw += dv;
                 self.cells[i].dc -= dc;
@@ -490,7 +515,7 @@ impl Sheet {
                 a.developed += (mass - a.developed)
                     * (1. - (-15. / (s.wetting as f32 * (0.7 + 0.6 * a.grain))).exp())
             }
-            p.observe(x, y, self.clock, 2.55 * a.tooth * a.developed);
+            p.observe(x, y, self.clock, a.depth(a.developed, s.coating));
             if a.w <= 1e-6 {
                 self.evaporated += a.w as f64;
                 a.w = 0.;
@@ -624,7 +649,7 @@ impl Sheet {
                     }
                     if s.wetting == 0. {
                         c.developed = c.bound + c.c;
-                        p.observe(xx, yy, self.time, 2.55 * c.tooth * c.developed);
+                        p.observe(xx, yy, self.time, c.depth(c.developed, s.coating));
                     }
                     self.touch(i, xx, yy);
                 }
