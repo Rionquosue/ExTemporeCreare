@@ -52,6 +52,7 @@ data class BrushToolSettings(
     val grainStrength: Double = 60.0,
     val dryness: Double = 0.0,
     val wetEdges: Double = 0.0,
+    val inkPaper: String = "document",
     val inkLoad: Double = 0.0,
     val inkDensity: Double = 80.0,
     val absorbency: Double = 50.0,
@@ -89,6 +90,7 @@ data class BrushToolSettings(
         .put("grainStrength", grainStrength)
         .put("dryness", dryness)
         .put("wetEdges", wetEdges)
+        .put("inkPaper", inkPaper)
         .put("inkLoad", inkLoad)
         .put("inkDensity", inkDensity)
         .put("absorbency", absorbency)
@@ -137,6 +139,7 @@ data class BrushToolSettings(
                 grainStrength = percent("grainStrength", d.grainStrength),
                 dryness = percent("dryness", d.dryness),
                 wetEdges = percent("wetEdges", d.wetEdges),
+                inkPaper = oneOf("inkPaper", d.inkPaper, com.extemporecreare.app.components.documents.PaperStocks.ink.keys.toList()),
                 inkLoad = percent("inkLoad", d.inkLoad),
                 inkDensity = percent("inkDensity", d.inkDensity),
                 absorbency = percent("absorbency", d.absorbency),

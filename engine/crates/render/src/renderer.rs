@@ -278,7 +278,36 @@ impl Renderer {
         // `reset` keeps the threshold of the previous render: set it every time.
         ctx.set_aliasing_threshold(opts.anti_alias.threshold());
         self.raster = raster_settings(opts);
-        if opts.artboards && !opts.outline {
+        if let Some(stock) = f.doc.setup.paper.filter(|_| !opts.outline && opts.mask_view.is_none()) {
+            use vectorcraft_doc::paper::PaperStock;
+            use vello_cpu::color::PremulRgba8;
+            use std::sync::OnceLock;
+            static DISPLAY: [OnceLock<Arc<Pixmap>>; 6] = [const { OnceLock::new() }; 6];
+            let make = || {
+                let (warm, cool) = stock.tint();
+                let pixels = stock.tile().chunks_exact(2).map(|pair| {
+                    let g = pair[0];
+                    let [r,g,b,a] = f.ink.fixed8([g.saturating_add(warm),g,g.saturating_sub(cool),255]);
+                    PremulRgba8 { r,g,b,a }
+                }).collect();
+                Arc::new(Pixmap::from_parts(pixels, PaperStock::SIDE as u16, PaperStock::SIDE as u16))
+            };
+            let tile = if matches!(f.ink, Ink::Display) {
+                DISPLAY[stock as usize].get_or_init(make).clone()
+            } else { make() };
+            ctx.set_transform(f.view);
+            ctx.reset_paint_transform();
+            ctx.set_paint(vello_cpu::Image {
+                image: vello_cpu::ImageSource::Pixmap(tile),
+                sampler: peniko::ImageSampler { x_extend: peniko::Extend::Repeat, y_extend: peniko::Extend::Repeat,
+                    quality: peniko::ImageQuality::Medium, alpha: 1.0 },
+            });
+            if f.doc.artboards.is_empty() {
+                ctx.fill_rect(&f.visible);
+            } else {
+                for ab in &f.doc.artboards { ctx.fill_rect(&ab.rect); }
+            }
+        } else if opts.artboards && !opts.outline {
             // Paper: white on screen, no ink on the ink planes; with a proof that preserves the
             // colors' numbers, the device's paper.
             ctx.set_transform(f.view);

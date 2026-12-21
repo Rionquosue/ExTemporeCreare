@@ -323,6 +323,8 @@ pub struct DocSetup {
     pub export_text: ExportText,
     /// Background Contents chosen in New Document.
     pub background: Background,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<crate::paper::PaperStock>,
     /// Character panel menu › System Layout: every text object advances by whole points. Off by
     /// default and for documents from before it, and saved only when on.
     /// <https://helpx.adobe.com/illustrator/desktop/design-with-text/edit-format-text/turn-fractional-character-widths-off-or-on.html>
@@ -357,6 +359,7 @@ impl Default for DocSetup {
             small_caps_size: 70.0,
             export_text: ExportText::Editable,
             background: Background::Transparent,
+            paper: None,
             system_layout: false,
             align_new_objects_to_pixel_grid: false,
         }

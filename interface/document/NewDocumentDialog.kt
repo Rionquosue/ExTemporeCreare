@@ -76,7 +76,8 @@ fun NewDocumentDialog(initial: DocumentSettings, onCreate: (DocumentSettings) ->
             }
             SettingChoice("Colour", listOf("rgb" to "RGB", "cmyk" to "CMYK"), s.colorMode) { s = s.copy(colorMode = it) }
             SettingNote("8 bits per channel (the engine's).")
-            BackgroundPicker(s.background) { s = s.copy(background = it) }
+            PaperPicker(s.paper, com.extemporecreare.app.components.documents.PaperStocks.backgrounds) { s = s.copy(paper = it) }
+            if (s.paper == "blank") BackgroundPicker(s.background) { s = s.copy(background = it) }
             val (w, h) = s.pixels
             val tooLarge = !s.infinite && (w > DocumentSettings.MAX_SIDE || h > DocumentSettings.MAX_SIDE)
             if (tooLarge) SettingNote("Too large: the most a side can be is ${DocumentSettings.MAX_SIDE.roundToLong()} px.", EtcColors.Gold2)

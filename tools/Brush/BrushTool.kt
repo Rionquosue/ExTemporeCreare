@@ -153,6 +153,7 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
             .put("grainStrength", s.grainStrength)
             .put("dryness", s.dryness)
             .put("wetEdges", s.wetEdges)
+            .put("inkPaper", s.inkPaper)
             .put("inkLoad", s.inkLoad)
             .put("inkDensity", s.inkDensity)
             .put("absorbency", s.absorbency)

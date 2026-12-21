@@ -48,6 +48,7 @@ EXTEMPORECREARE
 |   |   |-- PenReading.kt
 |   |-- documents/
 |   |   |-- DocumentSettings.kt
+|   |   |-- PaperStocks.kt
 |   |   |-- RecentFiles.kt
 |   |-- engine/
 |   |   |-- EngineBoards.kt
@@ -104,6 +105,7 @@ EXTEMPORECREARE
 |       |-- for_agents.md
 |       |-- script_structure.md
 |-- engine/
+|   |-- paper/ (paper.py and generators/bake.py, generate.py, coldpress.py, xuan.py, presets.json)
 |   |-- ASSETS.md
 |   |-- ATTRIBUTION.md
 |   |-- Cargo.lock
@@ -167,6 +169,7 @@ EXTEMPORECREARE
 |   |-- document/
 |   |   |-- DocumentPresets.kt
 |   |   |-- NewDocumentDialog.kt
+|   |   |-- PaperPicker.kt
 |   |-- editor/
 |   |   |-- EditorScreen.kt
 |   |   |-- EditorState.kt

@@ -18,11 +18,12 @@ use std::sync::Arc;
 
 use vectorcraft_geom::{Affine, Point};
 
-use super::inkmaps;
+use vectorcraft_doc::paper::PaperStock;
 
 /// The ink's settings, each 0..1 unless noted (`docs/inkmodel.md` §8).
 #[derive(Clone, Debug)]
 pub struct InkParams {
+    pub stock: PaperStock,
     /// The amount of ink a fully covered pixel gets, and the carbon in it.
     pub load: f64,
     pub density: f64,
@@ -256,7 +257,8 @@ impl InkSim {
     /// Den_ave + 2·Stddev·(rand − 0.5), Den_ave = 1), fixed to the document.
     fn edge_density(&self, at: Point, seed: u64) -> f32 {
         let r = hash01((at.x * 2.0 / FIBRE_POINTS).floor() as i64, (at.y * 2.0 / FIBRE_POINTS).floor() as i64, seed);
-        1.0 + 2.0 * self.k.sigma * (r - 0.5)
+        let relief = self.p.stock.relief(at.x, at.y);
+        1.0 + 2.0 * self.k.sigma * (0.8 * r + 0.2 * relief - 0.5)
     }
 
     /// The paper at cell (`cx`, `cy`), fixed to the document.
@@ -269,7 +271,7 @@ impl InkSim {
         let west = self.edge_density(pt(fx, fy + 0.5), 7);
         let north = self.edge_density(pt(fx + 0.5, fy), 13);
         let at = pt(fx + 0.5, fy + 0.5);
-        let grain = inkmaps::sample_grain(inkmaps::paper_grain(), at.x / 0.5, at.y / 0.5) as f32;
+        let grain = self.p.stock.relief(at.x, at.y);
         // How wet it has been: the most any of the layer's splotches remembers here.
         let mem = self
             .wetted
@@ -933,7 +935,7 @@ mod tests {
     use super::*;
 
     fn params() -> InkParams {
-        InkParams { load: 0.6, density: 1.0, absorbency: 0.5, spread: 0.5, feathering: 0.5, fixing: 0.5, granulation: 0.0, drying: 0.2, dark_edge: 0.0, color: [0.0, 0.0, 0.0] }
+        InkParams { stock: PaperStock::Soft, load: 0.6, density: 1.0, absorbency: 0.5, spread: 0.5, feathering: 0.5, fixing: 0.5, granulation: 0.0, drying: 0.2, dark_edge: 0.0, color: [0.0, 0.0, 0.0] }
     }
 
     /// A 40-pixel disc of ink on a 200-pixel splotch at 1 px a point, settled.

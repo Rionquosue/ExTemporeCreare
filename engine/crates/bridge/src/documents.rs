@@ -20,6 +20,11 @@ pub fn new_document(handle: i64, settings: &str) -> String {
     guarded(handle, |b: &mut Bridge| {
         let p: Value = serde_json::from_str(settings).map_err(|e| format!("settings: {e}"))?;
         let infinite = p.get("infinite").and_then(Value::as_bool).unwrap_or(false);
+        let stock = match p.get("paper") {
+            None => None,
+            Some(v) if v == "blank" => None,
+            Some(v) => Some(serde_json::from_value::<vectorcraft_doc::paper::PaperStock>(v.clone()).map_err(|_| "unknown paper".to_string())?),
+        };
         let mut params = json!({});
         for (from, to) in [("name", "name"), ("width", "width"), ("height", "height"), ("units", "units"), ("colorMode", "colorMode"), ("ppi", "rasterEffectsPpi")] {
             if let Some(v) = p.get(from).filter(|v| !v.is_null()) {
@@ -39,8 +44,14 @@ pub fn new_document(handle: i64, settings: &str) -> String {
         } else if background.starts_with('#') {
             b.session.execute("artboard.setProps", &json!({ "index": 0, "color": background })).map_err(|e| e.to_string())?;
         }
+        if let Some(paper) = stock {
+            b.session.edit("Paper", |d, _| {
+                d.setup.paper = Some(paper);
+                Ok(())
+            }).map_err(|e| e.to_string())?;
+        }
         // The new document's history starts here (a transparent finite one has none yet).
-        if infinite || background.starts_with('#') {
+        if infinite || stock.is_some() || background.starts_with('#') {
             b.session.execute("edit.clearHistory", &json!({})).map_err(|e| e.to_string())?;
         }
         let artboards = b.session.doc().map(|st| st.doc.artboards.len()).unwrap_or(0);
@@ -88,7 +99,7 @@ mod tests {
     #[test]
     fn an_infinite_canvas_draws_paints_exports_and_round_trips() {
         let h = sessions::create();
-        let made = ok(&new_document(h, r#"{"name": "Sketch", "infinite": true}"#));
+        let made = ok(&new_document(h, r#"{"name": "Sketch", "infinite": true, "paper": "felt"}"#));
         assert_eq!(made, json!({"infinite": true, "artboards": 0}));
         assert_eq!(ok(&calls::state(h))["canvas"], "infinite");
         assert!(serde_json::from_str::<Value>(&calls::execute(h, "edit.undo", "{}")).unwrap().get("ok").is_none(), "nothing to undo back to an artboard");
@@ -117,10 +128,63 @@ mod tests {
         let h2 = sessions::create();
         ok(&files::open(h2, &target.to_string_lossy(), "sketch.etc", &target.to_string_lossy()));
         assert_eq!(ok(&calls::state(h2))["canvas"], "infinite");
+        assert_eq!(ok(&calls::execute(h2, "document.setup", "{}"))["paper"], "felt");
         assert_eq!(ok(&view(h2)), json!({"x": -450.0, "y": -260.0, "zoom": 2.5, "rotation": 30.0, "flipped": true}));
         sessions::destroy(h);
         sessions::destroy(h2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wet_paper_follows_the_document_or_the_brush_even_on_blank() {
+        let stroke = |paper: &str, ink: &str| {
+            let h = sessions::create();
+            ok(&new_document(h, &json!({"width":128,"height":128,"paper":paper}).to_string()));
+            let args = json!({"view":{"x":0,"y":0,"width":128,"height":128},"zoom":1,
+                "size":18,"color":"#213544","inkPaper":ink,"inkLoad":70,"granulation":100,
+                "points":[[20,50,1,0],[100,60,1,400]]});
+            ok(&calls::execute(h, "paint.stroke", &args.to_string()));
+            ok(&calls::execute(h, "document.setup", r#"{"paper":"blank"}"#));
+            let pixels = calls::render(h,0.,0.,128,128,1.).unwrap();
+            sessions::destroy(h);
+            pixels
+        };
+        let soft = stroke("blank","document");
+        assert!(soft == stroke("cotton","soft"));
+        let felt = stroke("felt","document");
+        assert!(felt == stroke("blank","felt"));
+        assert!(soft != felt);
+    }
+
+    #[test]
+    fn paper_switches_without_changing_art() {
+        let h = sessions::create();
+        ok(&new_document(h, r#"{"width":128,"height":128,"paper":"blank"}"#));
+        let draw = || calls::render(h,0.,0.,64,64,1.).unwrap();
+        let blank = draw();
+        let mut seen = Vec::new();
+        for paper in ["soft","xuan","yunlong","fine","cotton","felt"] {
+            ok(&calls::execute(h, "document.setup", &json!({"paper":paper}).to_string()));
+            let pixels = draw();
+            assert!(pixels != blank);
+            let exported = sessions::with(h, |b| {
+                let doc = &b.session.doc().unwrap().doc;
+                vectorcraft_render::Renderer::new().render_region(
+                    doc, vectorcraft_geom::Rect::new(0.,0.,64.,64.), 1., false,
+                ).pixels
+            }).unwrap();
+            assert!(exported == pixels);
+            let offset = calls::render(h, 16., 16., 32, 32, 1.).unwrap();
+            for row in 0..32 {
+                let start = 4*((row+16)*64+16);
+                assert_eq!(&offset[row*128..(row+1)*128], &pixels[start..start+128]);
+            }
+            assert!(!seen.contains(&pixels));
+            seen.push(pixels);
+        }
+        ok(&calls::execute(h, "document.setup", r#"{"paper":"blank"}"#));
+        assert_eq!(draw(),blank);
+        sessions::destroy(h);
     }
 
     #[test]

@@ -17,6 +17,7 @@ data class DocumentSettings(
     val units: String = "px",
     val ppi: Double = 144.0,
     val colorMode: String = "rgb",
+    val paper: String = "blank",
     val background: String = "transparent",
 ) {
     /** [value] in [units] as pixels at [ppi]. */
@@ -34,14 +35,14 @@ data class DocumentSettings(
     fun toEngineJson(): JSONObject {
         val (w, h) = pixels
         val o = JSONObject().put("name", name.ifBlank { "Untitled" }).put("infinite", infinite).put("colorMode", colorMode)
-            .put("ppi", ppi.coerceIn(1.0, 2400.0)).put("background", background).put("units", "Pixels")
+            .put("ppi", ppi.coerceIn(1.0, 2400.0)).put("paper", paper).put("background", background).put("units", "Pixels")
         if (!infinite) o.put("width", w.coerceIn(1.0, MAX_SIDE)).put("height", h.coerceIn(1.0, MAX_SIDE))
         return o
     }
 
     /** The settings as JSON, to keep as the defaults. */
     fun toJson(): JSONObject = JSONObject().put("name", name).put("infinite", infinite).put("width", width).put("height", height)
-        .put("units", units).put("ppi", ppi).put("colorMode", colorMode).put("background", background)
+        .put("units", units).put("ppi", ppi).put("colorMode", colorMode).put("background", background).put("paper", paper)
 
     companion object {
         /** The largest side the engine takes, in points. */
@@ -59,6 +60,7 @@ data class DocumentSettings(
                 units = json.optString("units", d.units),
                 ppi = json.optDouble("ppi", d.ppi),
                 colorMode = json.optString("colorMode", d.colorMode),
+                paper = json.optString("paper").takeIf { it in PaperStocks.backgrounds } ?: d.paper,
                 background = json.optString("background", d.background),
             )
         }

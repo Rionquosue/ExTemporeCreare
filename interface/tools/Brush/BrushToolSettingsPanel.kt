@@ -1,5 +1,7 @@
 package com.extemporecreare.app.ui.tools.brush
 
+import com.extemporecreare.app.components.documents.PaperStocks
+import com.extemporecreare.app.ui.document.PaperPicker
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,6 +84,8 @@ fun BrushToolSettingsPanel(tool: BrushTool, engine: EngineBridge, onResult: (Too
         SettingNote("WET INK")
         SettingSlider("Load (0: off)", s.inkLoad, 0.0, 100.0, "%", { set(s.copy(inkLoad = it)) }, whole = true)
         if (s.wetInk) {
+            PaperPicker(s.inkPaper, PaperStocks.ink) { set(s.copy(inkPaper = it)) }
+            if (s.inkPaper == "document") SettingNote("Blank documents use Soft Xuan for ink.")
             SettingSlider("Ink density", s.inkDensity, 0.0, 100.0, "%", { set(s.copy(inkDensity = it)) }, whole = true)
             SettingSlider("Absorbency", s.absorbency, 0.0, 100.0, "%", { set(s.copy(absorbency = it)) }, whole = true)
             SettingSlider("Spread", s.spread, 0.0, 100.0, "%", { set(s.copy(spread = it)) }, whole = true)

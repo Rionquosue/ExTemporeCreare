@@ -1,5 +1,7 @@
 package com.extemporecreare.app.ui.editor
 
+import com.extemporecreare.app.components.documents.PaperStocks
+import com.extemporecreare.app.ui.document.PaperPicker
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -97,6 +99,7 @@ class EditorRequests(val newDocument: () -> Unit, val saveAs: () -> Unit, val op
 fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActions) {
     val layout = state.layout
     // The Layers panel's scroll and collapsed folders, kept while Export Settings takes its place.
+    var paperDialog by remember { mutableStateOf<String?>(null) }
     val layersView = remember { LayersViewState(ScrollState(0), mutableStateMapOf()) }
     val revision = state.revision
     // The workspace under the top bar: its place in the root and its size, in pixels (for the dial's grip).
@@ -131,6 +134,11 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                 MenuEntry("Home") { state.home() },
                 MenuEntry("New document…") { requests.newDocument() },
                 MenuEntry("Open…") { requests.open() },
+                MenuEntry("Document paper…") {
+                    val answer = EngineAnswer(state.engine.execute("document.setup"))
+                    state.show(answer.error)
+                    paperDialog = answer.okObject?.optString("paper", "blank")
+                },
                 MenuEntry("Save as…") { requests.saveAs() },
                 MenuEntry("Zoom in") { state.zoomBy(1.25) },
                 MenuEntry("Zoom out") { state.zoomBy(0.8) },
@@ -266,6 +274,21 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
             }
             if (state.debugOn) {
                 DebugOverlay(state.penReading, state.activeTool.name, state.camera.zoom, state.renderMs, Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
+            }
+            paperDialog?.let { current ->
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { paperDialog = null },
+                    title = { androidx.compose.material3.Text("Document paper") },
+                    text = { PaperPicker(current, PaperStocks.backgrounds) { paperDialog = it } },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            if (state.run("document.setup", JSONObject().put("paper", current))) paperDialog = null
+                        }) { androidx.compose.material3.Text("Apply") }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { paperDialog = null }) { androidx.compose.material3.Text("Cancel") }
+                    },
+                )
             }
             state.confirm?.let { c -> ConfirmDialog(c) { state.confirm = null } }
             Column(Modifier.align(Alignment.BottomCenter).padding(bottom = if (layout.toolbarDock == "bottom") 24.dp + TOOLBAR_REACH else 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {

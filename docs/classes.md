@@ -83,6 +83,7 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 ## components/documents
 
 - `RecentFiles.kt`: `RecentFiles` (`Recent`; `list`, `add`, `remove`, `clear`, `exists`, `thumbnail`): up to ten recent documents with persisted access and each `.etc`'s thumbnail.
+- `PaperStocks.kt` supplies the document and wet brush lists for `document/PaperPicker.kt`. The engine pairs their colour and relief in `engine/crates/doc/src/paper.rs` (`PaperStock`).
 - `DocumentSettings.kt`: `DocumentSettings` (`toPixels`, `pixels`, `toEngineJson`, `toJson`, `fromJson`, `defaults`, `keepDefaults`): a new document's settings and the reusable defaults.
 
 ## components/tools (shared by the dial tools)

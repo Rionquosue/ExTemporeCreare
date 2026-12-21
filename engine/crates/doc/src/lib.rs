@@ -72,6 +72,7 @@ pub mod recolor;
 pub mod resample;
 pub mod selection;
 pub mod separated;
+pub mod paper;
 pub mod setup;
 pub mod shaper;
 pub mod slices;
