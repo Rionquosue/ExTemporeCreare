@@ -4,13 +4,13 @@ use super::{Affine, PaperStock, Point};
 const BYTES: usize = PaperStock::SIDE * PaperStock::SIDE * 4;
 
 #[derive(Clone, Copy)]
-pub(super) struct Grain {
+pub(in crate::cmd::rasterpaint) struct Grain {
     map: &'static [u8; BYTES],
     axes: [[f32; 2]; 2],
 }
 
 impl Grain {
-    pub(super) fn new(stock: PaperStock, xf: Affine) -> Self {
+    pub(in crate::cmd::rasterpaint) fn new(stock: PaperStock, xf: Affine) -> Self {
         let map = match stock {
             PaperStock::Gold | PaperStock::Xuan => include_bytes!("maps/xuan.bin"),
             PaperStock::Soft => include_bytes!("maps/soft.bin"),
@@ -27,7 +27,7 @@ impl Grain {
         Self { map, axes: [unit(a,b), unit(c,d)] }
     }
 
-    pub(super) fn sample(&self, at: Point) -> [f32; 3] {
+    pub(in crate::cmd::rasterpaint) fn sample(&self, at: Point) -> [f32; 3] {
         let wrap = |v: f64| (v.floor() as i64).rem_euclid(PaperStock::SIDE as i64) as usize;
         let i = 4 * (wrap(at.y) * PaperStock::SIDE + wrap(at.x));
         self.response([u16::from_le_bytes([self.map[i],self.map[i+1]]),
@@ -38,19 +38,7 @@ impl Grain {
     // bidirectional and preserves crossing strands. Z redirects flow into
     // the sheet. Larger bundles expose more surface to water and pigment.
     fn response(&self, words: [u16;2]) -> [f32;3] {
-        let mut out = [0.0;3];
-        for word in words {
-            let x = (f32::from(word & 63)-31.0)*0.05;
-            let z = (f32::from((word>>6)&31)-15.0)*0.05;
-            let size = f32::from(word>>11)/31.0;
-            let inv = 1.0/(1.0+x*x+z*z);
-            for (value,[a,b]) in out.iter_mut().zip(self.axes) {
-                let dot = a*x+b;
-                *value += 0.5*(0.80+0.40*dot*dot*inv);
-            }
-            out[2] += 0.5*(0.76+0.48*size+0.30*z*z*inv);
-        }
-        out
+        etc_ink::response(words, self.axes)
     }
 }
 

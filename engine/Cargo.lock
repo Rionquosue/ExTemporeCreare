@@ -677,6 +677,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "etc-ink"
+version = "0.1.0"
+
+[[package]]
 name = "etcfile"
 version = "0.1.0"
 dependencies = [
@@ -2723,6 +2727,7 @@ dependencies = [
  "craft-xml",
  "crc32fast",
  "encoding_rs",
+ "etc-ink",
  "etcfile",
  "flate2",
  "hayro-ccitt",

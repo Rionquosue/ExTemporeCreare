@@ -19,7 +19,7 @@ use std::sync::Arc;
 use vectorcraft_geom::{Affine, Point};
 
 use vectorcraft_doc::paper::PaperStock;
-mod grain;
+pub(super) mod grain;
 
 /// The ink's settings, each 0..1 unless noted (`docs/inkmodel.md` §8).
 #[derive(Clone, Debug)]

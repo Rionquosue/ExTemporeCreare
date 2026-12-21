@@ -142,3 +142,5 @@ Stored keys, paths, constants and identifiers.
 - Recovery: engine prefs `recoveryFolder` = `<filesDir>/recovery` (`EditorState.RECOVERY_FOLDER`), `autosaveRecovery` true; a copy every 2 min (`RECOVERY_EVERY_MS`) and when the app goes to the background; a cold launch with copies left behind (not open, not running) restores them and opens the editor.
 - Export grid on the canvas: dots every `spacingPx` document points while the Export tool is active and the grid is shown, doubled until at least 10 screen px apart (`MIN_DOT_GAP`), colour `#A4AEB7`.
 - Dial grip: hold and drag; offset kept as `dialX`, `dialY` (dp) in `panel-layout`, within 60 % of the screen; reset by Reset panel layout. Stepper: previous and next tool buttons beside the readout. Touch targets 44 dp.
+
+- `paint.stroke.momentum` controls wet bristle momentum from 0 to 100 percent, default 100. `etc_ink::Settings` uses a fraction, with `decay_ms` of 120 ms at unit uptake. Transport runs every 15 ms on 8 × 8 tiles. The 8 bundles each contain 10 reservoir segments.

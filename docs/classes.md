@@ -158,3 +158,5 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 - `tools/Shapes/ShapesToolSettingsPanel.kt`: `ShapesToolSettingsPanel` (shape, sides, points).
 - `tools/Crop/CropToolSettingsPanel.kt`: `CropToolSettingsPanel` (what it crops, Apply, Cancel, image-crop warning with Save first).
 - `tools/Export/ExportToolSettingsPanel.kt`: `ExportToolSettingsPanel` (Export Settings: scope, slices, ratio, dimensions and units, output, grid).
+
+- `etc_ink::Sheet` holds a wet wash, its brush and active cells. `Paper` supplies relief and fibre response. `Sample` carries motion, pressure and tip geometry. `rasterpaint::bristle::Wet` retains the sheet and its underlying image in the last decoded splotch for consecutive compatible strokes. Saved files retain baked pixels and wetting memory.
