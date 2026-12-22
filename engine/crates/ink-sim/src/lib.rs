@@ -2,6 +2,7 @@
 use std::f64::consts::PI;
 mod filaments;
 pub mod paper;
+pub mod profile;
 use filaments::{Contact, Pose};
 pub const MAX_BRISTLES: usize = 512;
 
@@ -751,6 +752,7 @@ impl Sheet {
         let target = self.time + ms.max(0.);
         while self.clock + 15. <= target && !self.dry() {
             self.clock += 15.;
+            let _t = profile::time(profile::Section::SheetTick);
             self.tick(p);
         }
         if self.dry() {
@@ -804,7 +806,10 @@ impl Sheet {
                 b.angle.sin_cos()
             };
             let pressure = a.pressure + (b.pressure - a.pressure) * t;
-            self.brush.advance(dt / n as f64, pressure, vel, false, s);
+            {
+                let _t = profile::time(profile::Section::BrushAdvance);
+                self.brush.advance(dt / n as f64, pressure, vel, false, s);
+            }
             let (ratio, transfer) = s.contact(pressure);
             let r = ((a.radius + (b.radius - a.radius) * t) * ratio).max(0.5);
             let bend = s.flex.clamp(-0.3, 0.3) * r * (1. - self.brush.splay);
@@ -848,6 +853,7 @@ impl Sheet {
                 }
                 continue;
             }
+            let _stamp = profile::time(profile::Section::Stamp);
             // Stable outer tuft coordinates in the shaft frame. Index zero is the belly.
             // A paper peak can engage an otherwise raised tip (Strassmann, sec. 4.4).
             let opening = self.brush.splay.clamp(0., 1.);
@@ -1222,3 +1228,16 @@ mod strand_count_tests {
         }
     }
 }
+
+// GLOSSARY
+// - MAX_BRISTLES: the most strands a brush can have.
+// - BristleSettings: strand mechanics (count, length, stiffness, clumping, loads).
+// - Settings, contact(pressure): the brush and paper settings; the footprint at a pressure.
+// - Reservoir, pressure(): the ink and water a strand holds; its pressure.
+// - Brush: the strands' geometry, advance (timed as brush.advance), clump, draw (ink drawn for a demand).
+// - response(words, axes): pen reading to pressure and tilt.
+// - Paper (relief, factors, observe): what the sheet asks of the paper under it.
+// - Cell, depth: one pixel's wet state; how deep its ink sits.
+// - Sample: one pen sample.
+// - Sheet: the wet sheet: new, dry, pixel, totals, strand_profile, profile, advance (sheet.tick per step), push (stamp.dab per sample), tick, deposit.
+// - profile: per-section timing (see profile.rs); paper: the seeded paper generator; filaments: strand tracing and splatter.

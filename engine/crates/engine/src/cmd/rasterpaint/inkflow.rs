@@ -357,6 +357,7 @@ impl InkSim {
 
     /// Get the cells under splotch pixels (`x0`, `y0`)–(`x1`, `y1`) ready for a dab.
     pub fn reach(&mut self, x0: u32, y0: u32, x1: u32, y1: u32) {
+        let _t = etc_ink::profile::time(etc_ink::profile::Section::InkReach);
         self.ensure(x0, y0, x1, y1);
     }
 
@@ -419,6 +420,7 @@ impl InkSim {
     /// Let `ms` milliseconds of wall time pass → the splotch pixels changed since last asked
     /// ([x0, y0, x1, y1]), if any.
     pub fn advance(&mut self, ms: f64) -> Option<[u32; 4]> {
+        let _t = etc_ink::profile::time(etc_ink::profile::Section::InkAdvance);
         self.owed += ms.max(0.0) * STEPS_PER_MS;
         let n = self.owed.floor() as u32;
         self.owed -= f64::from(n);
@@ -433,6 +435,7 @@ impl InkSim {
 
     /// Run until the diffusion stops (at most `max_steps`): the ink as it will settle.
     pub fn settle(&mut self, max_steps: u32) {
+        let _t = etc_ink::profile::time(etc_ink::profile::Section::InkSettle);
         for _ in 0..max_steps {
             if !self.live {
                 break;
@@ -1100,6 +1103,7 @@ mod tests {
 // - `DIRS`: the 4 neighbours. `ORIGIN`, `SRC`, `FULLED`, `NET`, `TOUCHED`: cell flags. `NONE`: no index.
 // - `Paper`: a cell's east and south edge fibre densities, its own density, grain and memory. `Cell`: a cell's paper, source ink and carbon, held ink and suspended carbon, deposit, pressure, wettest this stroke, flags.
 // - `Wetted`: a splotch's paper memory read back (pixels, size, document → pixel map). `record_wetted`: add where this stroke's water went to it.
+// - `reach`, `advance`, `settle` are timed as ink.reach, ink.advance, ink.settle (etc_ink::profile).
 // - `InkSim`: a stroke's wet ink: its paper sheet (resolved for the seed), the cells, the network and touched lists, the balance, steps owed, changed cells, scratch.
 // - `Constants`, `Constants::of`: the model's constants from the settings. `hash01`: hashed noise for the fibre densities. `take_in`: grow a box to take in a cell. `Source`: a source region found in a step, with its reservoir and outflow.
 // - `InkSim::new`: wet ink for a splotch. `edge_density`: an edge's fibre density (eq. 1). `paper_at`: the paper at a cell, fixed to the document. `ensure`, `hold`, `reach`: hold the cells round some pixels.

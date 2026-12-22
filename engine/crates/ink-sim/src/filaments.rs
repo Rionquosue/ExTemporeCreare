@@ -295,6 +295,10 @@ impl Brush {
             first = end;
         }
     }
+    /// How frayed the tuft is now: the hairs' mean split, 0 (one body) to 1.
+    fn fray(&self) -> f64 {
+        self.rods.iter().map(|r| r.split).sum::<f64>() / self.rods.len().max(1) as f64
+    }
     fn solve_rods(&mut self, q: Pose, depth: f64) {
         let n = self.rods.len();
         let pitch = 2. * q.r * q.aspect / n as f64;
@@ -321,6 +325,7 @@ impl Brush {
             relaxation,
             recoil + light * (0.50 * transverse.abs() + 0.35 * axial.abs()),
         );
+        let fray = self.fray();
         for (i, rod) in self.rods.iter_mut().enumerate() {
             let wet = (self.rows[i][0].water / self.rows[i][0].cap).clamp(0., 1.);
             let [side, layer] = rod.section;
@@ -364,9 +369,10 @@ impl Brush {
             };
             let previous = rod.peel;
             rod.peel += (target - rod.peel) * (1. - (-q.dt / tau).exp());
-            // Only a fraction of the peripheral hairs carry a free bead.
+            // Only a fraction of the peripheral hairs carry a free bead;
+            // a frayed tuft has more separate tips to throw one.
             let threshold = 0.53 + 0.11 * rod.reach;
-            let exposed_fraction = (22. / n as f64).min(1.);
+            let exposed_fraction = (22. / n as f64 * (0.5 + 1.5 * fray)).min(1.);
             rod.shed = if previous < threshold
                 && rod.peel >= threshold
                 && flick > 0.6
@@ -480,20 +486,43 @@ impl Sheet {
     // A loaded tip can shed a bead as it springs clear. Project its short
     // flight in the current travel direction, then use normal paper transfer
     // so every drop is debited to the originating tip.
+    /// A peeled hair throws its bead(s) ahead of the tip: more, farther apart and
+    /// wider with a faster flick (`strength`, the speed it was flung at) and a more
+    /// frayed tuft (this hair's split and the tuft's).
     fn shed(&mut self, q: Pose, p: &mut impl Paper, i: usize, strength: f64) {
+        let _t = crate::profile::time(crate::profile::Section::Splatter);
         let r = &self.brush.rods[i];
         let speed = q.v[0].hypot(q.v[1]);
         let tip = self.brush.rows[i][0];
         let wet = (tip.water / tip.cap).clamp(0., 1.);
         let [side, depth] = r.section;
         let seed = (r.crimp + 1.) * 0.5;
-        let flight = (5. + 10. * seed) * strength * (5.5 / speed).min(1.);
-        let spread = (side + 0.45 * r.clearance) * 0.65;
-        let x = r.node[0][0] + flight * (q.v[0] - spread * q.v[1]);
-        let y = r.node[0][1] + flight * (q.v[1] + spread * q.v[0]);
+        let fray = (0.5 * r.split + 0.5 * self.brush.fray()).clamp(0., 1.);
+        let fling = ((speed - 1.6) / 4.).clamp(0., 1.);
+        let flight = (5. + 10. * seed) * strength * (5.5 / speed).min(1.) * (0.8 + 0.5 * fling);
+        let spread = (side + 0.45 * r.clearance) * 0.65 * (1. + 1.2 * fray);
         let radius = (0.52 + 2.6 * depth.abs().powi(2)) * wet * (speed / 4.).min(1.);
-        for yy in (y - radius - 1.) as usize..((y + radius + 1.) as usize).min(self.height) {
-            for xx in (x - radius - 1.) as usize..((x + radius + 1.) as usize).min(self.width) {
+        let beads = 1 + (3. * strength * fling.max(0.25) * fray).round() as usize;
+        let node = r.node[0];
+        for b in 0..beads {
+            // Correlated, repeatable scatter along and across the throw.
+            let k = ((i as f64 + 1.) * 0.754877666 + b as f64 * 0.569840291).fract();
+            let reach = flight * if beads > 1 { 0.45 + 1.1 * k } else { 1. };
+            let across = spread + (k - 0.5) * 0.5 * fray;
+            let x = node[0] + reach * (q.v[0] - across * q.v[1]);
+            let y = node[1] + reach * (q.v[1] + across * q.v[0]);
+            let radius = radius * if b == 0 { 1. } else { 0.85 - 0.4 * k };
+            self.bead(q, p, i, x, y, radius);
+        }
+    }
+
+    /// One ink bead of `radius` at (`x`, `y`) from hair `i`.
+    fn bead(&mut self, q: Pose, p: &mut impl Paper, i: usize, x: f64, y: f64, radius: f64) {
+        if radius <= 0. || x < -radius || y < -radius {
+            return;
+        }
+        for yy in (y - radius - 1.).max(0.) as usize..((y + radius + 1.) as usize).min(self.height) {
+            for xx in (x - radius - 1.).max(0.) as usize..((x + radius + 1.) as usize).min(self.width) {
                 let dx = xx as f64 + 0.5 - x;
                 let dy = yy as f64 + 0.5 - y;
                 let mask = (radius + 0.5 - dx.hypot(dy)).clamp(0., 1.) * q.flow;
@@ -522,6 +551,7 @@ impl Sheet {
         }
     }
     pub(super) fn trace_filaments(&mut self, q: Pose, p: &mut impl Paper) {
+        let _t = crate::profile::time(crate::profile::Section::Strands);
         // Local y is the direction of the free ends, local x spans the bundle.
         let axis = Pose {
             cs: q.sn,
@@ -835,3 +865,14 @@ mod tests {
         }
     }
 }
+
+// GLOSSARY
+// - Bundle: a group of hairs bending together. Brush::pack, mix_bases, bend_bundles: lay out, share ink between, and bend bundles.
+// - delta, add, length, mix: 2-D vector helpers. Pose: the brush pose for one solve. Contact: one hair-paper contact for deposit.
+// - Rod: one hair (nodes, stiffness, split, peel, shed bead strength); Rod::new, integrate.
+// - Brush::gather_tufts: hairs clump and split as the tuft unloads. fray: the tuft's mean split (0 one body .. 1 frayed).
+// - Brush::solve_rods: per-hair bend, peel and shedding (more hairs shed from a frayed tuft).
+// - Sheet::shed: a peeled hair's splatter, beads by flick speed and fray (timed as strands.splatter). bead: one bead deposited.
+// - trace_filaments is timed as strands.trace (crate::profile).
+// - Sheet::trace_filaments: the hairs' contacts painted into the sheet.
+// - tests: flick shedding, lift tracks, bundle loading and bending, reservoirs.

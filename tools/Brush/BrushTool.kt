@@ -1,5 +1,6 @@
 package com.extemporecreare.app.tools.brush
 
+import com.extemporecreare.app.components.debug.Profiler
 import com.extemporecreare.app.components.engine.EngineBridge
 import com.extemporecreare.app.components.tools.EngineAnswer
 import com.extemporecreare.app.components.tools.EngineTool
@@ -133,7 +134,7 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
         pending = null
         if (w <= 0 || h <= 0) return
         val buffer = EngineBridge.renderBuffer(w, h)
-        if (engine.paintPixels(x, y, w, h, buffer)) {
+        if (Profiler.time("worker.pixels") { engine.paintPixels(x, y, w, h, buffer) }) {
             frame.set(Frame(x, y, w, h, buffer))
             onFrame?.invoke()
         }
@@ -166,10 +167,12 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
         lastTick = now
         val dryingNow = drying
         val since = dryingSince
+        val queued = System.nanoTime()
         worker.execute {
             try {
                 if (live == null) return@execute
-                val answer = EngineAnswer(engine.paintStep(ms.toDouble())).okObject ?: return@execute
+                Profiler.record("worker.stepWait", System.nanoTime() - queued)
+                val answer = EngineAnswer(Profiler.time("worker.step") { engine.paintStep(ms.toDouble()) }).okObject ?: return@execute
                 answer.optJSONArray("painted")?.let { r -> markDirty(IntArray(4) { r.optInt(it) }) }
                 if (dryingNow && (answer.optBoolean("dry") || now - since > MAX_DRYING_MS)) {
                     reached.set(finishNow(engine))
@@ -261,7 +264,7 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
         locked?.let { params.put("locked", it) }
         val json = params.toString()
         return waitFor {
-            val begun = EngineAnswer(engine.paintBegin(json))
+            val begun = EngineAnswer(Profiler.time("worker.begin") { engine.paintBegin(json) })
             val f = begun.okObject ?: run {
                 // A locked splotch that is gone (deleted, undone) unlocks the canvas.
                 if (locked != null) locked = null
@@ -281,7 +284,7 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
             .put(event.tiltX?.toDouble() ?: JSONObject.NULL)
             .put(event.tiltY?.toDouble() ?: JSONObject.NULL)
         val pts = JSONArray().put(point)
-        val answer = EngineAnswer(engine.paintAdd(pts.toString()))
+        val answer = EngineAnswer(Profiler.time("worker.add") { engine.paintAdd(pts.toString()) })
         val ok = answer.okObject ?: return ToolResult.failed(answer.error ?: "can't paint the stroke")
         val r = ok.optJSONArray("painted") ?: return ToolResult.NONE
         markDirty(IntArray(4) { r.optInt(it) })
@@ -301,7 +304,7 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
     /** Worker only: the pen was released: keep the stroke in its splotch, one undo step ([ended] follows on the UI thread). */
     private fun finishNow(engine: EngineBridge): ToolResult {
         pending = null
-        val answer = EngineAnswer(engine.paintEnd())
+        val answer = EngineAnswer(Profiler.time("worker.end") { engine.paintEnd() })
         val ok = answer.okObject ?: return ToolResult.failed(answer.error ?: "can't keep the brush stroke")
         lastSplotch = ok.optLong("id")
         val created = if (ok.optBoolean("created")) JSONArray().put(ok.optLong("id")) else JSONArray()
@@ -339,6 +342,7 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
 // - pending, fetch(engine), frame, takeFrame(), onFrame: pixels painted since the last fetch; the newest fetched pixels for the canvas; the worker's redraw call.
 // - stepping, reached, failure: a wet step under way; a drying stroke the worker kept; a failed dab, for the next tick or drag.
 // - ended(): the stroke was kept or dropped (UI thread).
+// - Profiler sections: worker.begin, worker.add, worker.step (and worker.stepWait, its time queued), worker.pixels, worker.end.
 // - live: the stroke being painted, for the canvas.
 // - locked: the locked splotch's id, or null.
 // - lastSplotch: the splotch the last stroke was kept in.

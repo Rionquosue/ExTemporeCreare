@@ -1,6 +1,7 @@
 package com.extemporecreare.app.ui.editor
 
 import com.extemporecreare.app.components.documents.PaperStocks
+import com.extemporecreare.app.components.debug.ProfileReceiver
 import com.extemporecreare.app.ui.document.PaperPicker
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -111,6 +112,15 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
             delay(EditorState.RECOVERY_EVERY_MS)
             state.saveRecovery()
         }
+    }
+    // Section timing answers ADB broadcasts while the editor is open (ProfileReceiver).
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.DisposableEffect(state) {
+        var c = context
+        while (c !is android.app.Activity && c is android.content.ContextWrapper) c = c.baseContext
+        val receiver = (c as? android.app.Activity)?.let { ProfileReceiver(it) { state.engine } }
+        receiver?.register()
+        onDispose { receiver?.unregister() }
     }
     // Debug mode follows its ADB switch (DebugMode), checked every second.
     LaunchedEffect(Unit) {
@@ -386,7 +396,7 @@ private fun findCurrent(rows: JSONArray): JSONObject? {
 
 // GLOSSARY
 // - EditorRequests: the system pickers the editor asks the activity for.
-// - EditorScreen(state, requests, board): the editor workspace; board: the Reference board panel's actions.
+// - EditorScreen(state, requests, board): the editor workspace; board: the Reference board panel's actions. Registers the ADB section-timing hook (ProfileReceiver) while open.
 // - layersActions(state, layout): the Layers panel's engine commands (Texture opens the Texture library).
 // - findCurrent(rows): the current row.
 // - DIAL_CENTRE_X: the rotary dial's centre from the left edge, 35 dp (on the bottom edge).

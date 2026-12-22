@@ -51,6 +51,7 @@ impl Wet {
         prior: Option<&Wet>,
         momentum: f64,
     ) -> Option<Self> {
+        let _t = etc_ink::profile::time(etc_ink::profile::Section::WetBegin);
         let ink = b.ink.as_ref()?;
         if b.tip != Tip::Bristle || b.taper_out > 0. || b.dryness > 0. {
             return None;
@@ -118,6 +119,7 @@ impl Wet {
         if self.dry() {
             return None;
         }
+        let _t = etc_ink::profile::time(etc_ink::profile::Section::WetStep);
         self.sheet.advance(ms, &mut self.paper);
         self.rect()
     }
@@ -165,6 +167,7 @@ impl Wet {
 }
 impl Stroke {
     pub(super) fn add_wet(&mut self, pts: &[Sample]) -> Option<[u32; 4]> {
+        let _t = etc_ink::profile::time(etc_ink::profile::Section::WetAdd);
         let xf = self.xf.inverse();
         let b = &self.brush;
         for s in pts {
@@ -228,4 +231,5 @@ impl Stroke {
     }
 }
 // GLOSSARY
+// Wet::begin, add_wet and tick are timed as wet.begin, wet.add and wet.step (etc_ink::profile).
 // Wet retains a sheet and the pixels under its wash. Stock samples document-space fibres and the seed-resolved paper sheet (relief, emboss).

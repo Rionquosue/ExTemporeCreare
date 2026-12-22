@@ -716,6 +716,7 @@ impl Stroke {
     /// Paint the stroke on to `pts` (pen samples): streamlined, dabs spaced along it from where it
     /// got to. → the splotch pixels this call changed (x, y, width, height), if any.
     pub fn add(&mut self, pts: &[Sample]) -> Option<[u32; 4]> {
+        let _t = etc_ink::profile::time(etc_ink::profile::Section::StrokeAdd);
         if self.wet.is_some() { return self.add_wet(pts); }
         let before = self.painted;
         self.painted = None;
@@ -876,6 +877,7 @@ impl Stroke {
     /// splotch): premultiplied RGBA, rows top to bottom, as an Android `ARGB_8888` bitmap holds
     /// them. The app draws it over the canvas while the stroke lasts.
     pub fn layer_pixels(&self, x: u32, y: u32, width: u32, height: u32) -> Vec<u8> {
+        let _t = etc_ink::profile::time(etc_ink::profile::Section::StrokePixels);
         let mut out = vec![0u8; (width as usize) * (height as usize) * 4];
         let c = self.brush.color;
         if x >= self.w || y >= self.h {
@@ -1248,6 +1250,7 @@ mod tests {
 }
 
 // GLOSSARY
+// - `Stroke::add` and `Stroke::layer_pixels` are timed as stroke.add and stroke.pixels (etc_ink::profile, `debug.profile`).
 // - `BLOCK_KEY_PREFIX`: the image key prefix of a splotch, "paint-block-".
 // - `MAX_SIDE`, `MAX_PIXELS`: the largest a splotch may grow (16 384 px a side, 64 Mi pixels).
 // - `RESOLUTIONS`: a new splotch's resolution range, 0.25–64 px per point.

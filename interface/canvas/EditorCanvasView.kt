@@ -17,6 +17,7 @@ import android.view.MotionEvent
 import android.view.View
 import com.extemporecreare.app.components.debug.DebugMode
 import com.extemporecreare.app.components.debug.PenReading
+import com.extemporecreare.app.components.debug.Profiler
 import com.extemporecreare.app.components.engine.EngineBridge
 import com.extemporecreare.app.components.tools.DrawsLive
 import com.extemporecreare.app.components.tools.LivePath
@@ -112,7 +113,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
             val rw = kotlin.math.ceil(v[2] * cam.zoom).toInt().coerceAtLeast(1)
             val rh = kotlin.math.ceil(v[3] * cam.zoom).toInt().coerceAtLeast(1)
             val buffer = EngineBridge.renderBuffer(rw, rh)
-            val ok = state.engine.render(v[0], v[1], rw, rh, cam.zoom, buffer)
+            val ok = Profiler.time("render.engine") { state.engine.render(v[0], v[1], rw, rh, cam.zoom, buffer) }
             val bmp = if (ok) Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888).also { buffer.rewind(); it.copyPixelsFromBuffer(buffer) } else null
             val ms = (System.nanoTime() - started) / 1_000_000
             main.post {
@@ -130,8 +131,10 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
     }
 
     override fun onDraw(canvas: Canvas) {
+        val started = if (Profiler.enabled) System.nanoTime() else 0L
+        Profiler.strokeLive = (state.activeTool as? BrushTool)?.live != null
         // Wet ink moves on with time, and a stroke that has dried is kept.
-        state.tickTools(android.os.SystemClock.uptimeMillis())
+        Profiler.time("ui.tickTools") { state.tickTools(android.os.SystemClock.uptimeMillis()) }
         canvas.drawColor(SURROUND)
         val cam = state.camera
         // The last render, moved from its camera to the current one.
@@ -154,7 +157,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         canvas.rotate(cam.screenTurn, width / 2f, height / 2f)
         val upright = cam.upright()
         drawHeld(canvas, upright)
-        drawLiveStroke(canvas, upright)
+        Profiler.time("ui.liveStroke") { drawLiveStroke(canvas, upright) }
         (state.activeTool as? CropTool)?.canvasBox?.let { b -> overlays.box(canvas, upright.toScreen(b.left, b.top, b.width, b.height, width, height), true) }
         (state.activeTool as? ExportTool)?.let { drawSlices(canvas, upright, it, cam) }
         canvas.restore()
@@ -453,6 +456,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 // - refresh(): render again if needed and redraw.
 // - render(): render the document on the worker thread.
 // - onDraw: time for the tools (wet ink), the render moved to the camera, the live stroke, the Crop box, Export slices, overlays; every frame while wet ink moves.
+// - Profiler sections: ui.tickTools, ui.liveStroke (onDraw), render.engine (render worker); onDraw sets Profiler.strokeLive while a Brush stroke is live.
 // - drawLiveStroke(canvas, cam): copy the stroke's newest worker pixels in and draw its splotch; hold it when it ends.
 // - followLivePath(): the active tool's stroke in progress; hold one that just ended. drawPath(canvas, path, cam): a live path in the primary colour. drawHeld(canvas, cam): a held stroke until its render arrives.
 // - drawSlices(canvas, cam, tool): the Export tool's slices and boxes, over its grid.

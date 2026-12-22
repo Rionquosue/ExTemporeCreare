@@ -44,6 +44,8 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 ## engine/crates/ink-sim and doc (seeded paper)
 
 - `ink-sim/src/paper.rs`: the procedural Xuan generator: `PaperParams` (`set`, `entries`, `clamped`), `PaperTile` (relief, surface, `limiter_max`, `floor`), `generate`, `display`, `slope`; `FLOOR_SIGMA_MIN`, `GRAIN_SIGMA_MIN`, `DMAX_MAX`, `LOW_PCT_MIN`. `BristleSettings` gains `length` and `stiffness`.
+- `ink-sim/src/profile.rs`: per-section timing: `Section` (`ALL`, `name`), `set_enabled`, `enabled`, `reset`, `Timer`, `time`, `Figures`, `report`.
+- `engine/src/cmd/debugprofile.rs`: the `debug.profile` command (`specs`).
 - `doc/src/paper.rs`: `PaperSheet` (a stock resolved for one seed: `relief`, `emboss_slope`); `PaperStock::seeded`, `prepare`, `sheet`; `EMBOSS_PAPER`, `EMBOSS_INK`.
 
 ## engine/crates/penreplay (`etc-penreplay`, development macro)
@@ -79,6 +81,8 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 ## components/debug
 
 - `DebugMode.kt`: `DebugMode` (`TAG`, `isOn`, `log`): debug mode switched from ADB with the `log.tag.ETCDebug` property.
+- `Profiler.kt`: `Profiler` (`enabled`, `strokeLive`, `start`, `stop`, `reset`, `time`, `record`, `report`; `Stat`): app-side section timing and FrameMetrics phases.
+- `ProfileReceiver.kt`: `ProfileReceiver` (`register`, `unregister`, `ACTION`, `PERMISSION`): the ADB broadcast that switches profiling and returns its figures.
 - `PenReading.kt`: `PenReading` (`line`, `of`): what one pointer reported (tool type, pressure, tilt, orientation, hover distance, buttons, the tools' tilt).
 
 ## components/boards
