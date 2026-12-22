@@ -45,10 +45,17 @@ pub fn new_document(handle: i64, settings: &str) -> String {
             b.session.execute("artboard.setProps", &json!({ "index": 0, "color": background })).map_err(|e| e.to_string())?;
         }
         if let Some(paper) = stock {
+            // A fresh sheet per document; the seed is saved with the file.
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64)
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15);
             b.session.edit("Paper", |d, _| {
                 d.setup.paper = Some(paper);
+                d.setup.paper_seed = seed;
                 Ok(())
             }).map_err(|e| e.to_string())?;
+            std::thread::spawn(move || paper.prepare(seed));
         }
         // The new document's history starts here (a transparent finite one has none yet).
         if infinite || stock.is_some() || background.starts_with('#') {

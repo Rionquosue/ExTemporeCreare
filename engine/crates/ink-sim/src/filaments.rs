@@ -159,7 +159,7 @@ pub(super) struct Rod {
     split: f64,
 }
 impl Rod {
-    pub fn new(i: usize) -> Self {
+    pub fn new(i: usize, stiffness: f64) -> Self {
         // Material variation is fixed for the life of the brush, never per dab.
         let phase = (i as f64 + 1.) * 2.39996323;
         Self {
@@ -171,7 +171,7 @@ impl Rod {
             rest: [[0.; 3]; 10],
             initialized: false,
             gap: 1.,
-            stiffness: 0.74 + 0.25 * phase.cos(),
+            stiffness: (0.74 + 0.25 * phase.cos()) * stiffness.max(0.05),
             reach: 0.10 * phase.sin() + 0.13 * (0.52 * phase).cos(),
             crimp: (phase * 0.83).sin(),
             gather: 0.,
@@ -338,14 +338,15 @@ impl Brush {
             // Correlated lay of neighbouring hairs, independent of resolution.
             let lay = (side * 24. + 0.7).sin() * 0.65 + (side * 39.).cos() * 0.35;
             let compliance = (1. + 0.55 * lay) / (0.6 + rod.stiffness);
-            let flex = q.r * compliance * (0.055 + 0.20 * rod.split);
+            let len = self.mechanics.length.max(0.1);
+            let flex = q.r * len * compliance * (0.055 + 0.20 * rod.split);
             // On a fast lift, contact rolls from belly to isolated tips.
             // Exposed hairs lift first. The core continues feeding the
             // centre of the stroke until pressure falls away.
             let rim = side.hypot(layer);
             let exposed = (0.08 + 1.3 * rim).min(1.);
             // Short exposed lengths stay stiffer under the same drag.
-            let free_length = q.r / (q.r + 18.);
+            let free_length = q.r * len / (q.r * len + 18.);
             let target = (free_length * exposed * speed / (speed + 0.9)
                 * (release * 8.0 * (1. + 0.35 * layer + 0.22 * lay)))
                 .clamp(0., 1.);
@@ -391,7 +392,7 @@ impl Brush {
                 let recovery = peel * free * free * q.r * (0.56 + 0.29 * rod.crimp + 0.18 * layer);
                 let along = recovery + q.r * (0.12 * layer + bundle.bend[1] * free * free)
                     - axial * flex * free * free
-                    + q.r * half * ((2. * t - 1.) * 0.89 + 0.18 - reach * (1. - t).powi(2));
+                    + q.r * half * ((2. * t - 1.) * 0.89 * len + 0.18 - reach * (1. - t).powi(2));
                 let mut across =
                     side * q.aspect * q.r * (0.85 + outer * spread) * (1. - 0.5 * f * f);
                 across += q.r * q.aspect * bundle.bend[0] * free * free;

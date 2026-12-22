@@ -5,10 +5,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
@@ -51,8 +53,8 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
-    /** The Brush's live stroke as a bitmap of its splotch, and the stroke it belongs to. */
-    private var liveBitmap: Bitmap? = null
+    /** The Brush's live stroke as tiles of its splotch, and the stroke it belongs to. */
+    private var liveTiles: LiveTiles? = null
     private var liveFor: BrushTool.LiveStroke? = null
 
     /** A path tool's stroke in progress, as last drawn. */
@@ -62,7 +64,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
      * A finished stroke still drawn until a render of document revision [heldUntil] or later
      * arrives: the Brush's splotch bitmap with where it goes, or a path tool's path.
      */
-    private var heldBitmap: Bitmap? = null
+    private var heldTiles: LiveTiles? = null
     private var heldPlace: DoubleArray? = null
     private var heldPath: LivePath? = null
     private var heldUntil = 0
@@ -202,51 +204,85 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
     /** A finished stroke held until a render includes it ([heldUntil]), then let go. */
     private fun drawHeld(canvas: Canvas, cam: Camera) {
         if (renderedRevision >= heldUntil) {
-            heldBitmap = null
+            heldTiles = null
             heldPlace = null
             heldPath = null
             return
         }
-        val b = heldBitmap ?: return
+        val t = heldTiles ?: return
         val r = heldPlace ?: return
-        canvas.drawBitmap(b, null, cam.toScreen(r[0], r[1], r[2], r[3], width, height), bitmapPaint)
+        t.draw(canvas, cam.toScreen(r[0], r[1], r[2], r[3], width, height), bitmapPaint)
     }
 
-    /** The Brush's live stroke: its splotch's dirty pixels copied in, the splotch drawn in place. */
+    /**
+     * A live stroke's splotch ([wide] × [high] pixels) as [TILE]-pixel tiles made when first
+     * painted, each with a one-pixel apron of its neighbours' pixels so filtering shows no seams:
+     * new pixels change (and send to the GPU) only the tiles they touch.
+     */
+    private class LiveTiles(val wide: Int, val high: Int) {
+        private val cols = (wide + TILE - 1) / TILE
+        private val rows = (high + TILE - 1) / TILE
+        private val tiles = arrayOfNulls<Bitmap>(cols * rows)
+        private val place = Matrix()
+        private val inner = Rect(1, 1, TILE + 1, TILE + 1)
+        private val spot = RectF()
+
+        /** Copy [part] in at splotch pixel ([x], [y]), into every tile (apron included) it reaches. */
+        fun paint(part: Bitmap, x: Int, y: Int) {
+            val c0 = Math.floorDiv(x - 1, TILE).coerceAtLeast(0)
+            val c1 = Math.floorDiv(x + part.width, TILE).coerceAtMost(cols - 1)
+            val r0 = Math.floorDiv(y - 1, TILE).coerceAtLeast(0)
+            val r1 = Math.floorDiv(y + part.height, TILE).coerceAtMost(rows - 1)
+            for (r in r0..r1) for (c in c0..c1) {
+                val tile = tiles[r * cols + c] ?: Bitmap.createBitmap(TILE + 2, TILE + 2, Bitmap.Config.ARGB_8888).also { tiles[r * cols + c] = it }
+                Canvas(tile).drawBitmap(part, (x - c * TILE + 1).toFloat(), (y - r * TILE + 1).toFloat(), REPLACE)
+            }
+        }
+
+        /** Draw the splotch's tiles filling [dst] (screen). */
+        fun draw(canvas: Canvas, dst: RectF, paint: Paint) {
+            place.setRectToRect(RectF(0f, 0f, wide.toFloat(), high.toFloat()), dst, Matrix.ScaleToFit.FILL)
+            canvas.save()
+            canvas.concat(place)
+            for (r in 0 until rows) for (c in 0 until cols) {
+                val tile = tiles[r * cols + c] ?: continue
+                spot.set((c * TILE).toFloat(), (r * TILE).toFloat(), ((c + 1) * TILE).toFloat(), ((r + 1) * TILE).toFloat())
+                canvas.drawBitmap(tile, inner, spot, paint)
+            }
+            canvas.restore()
+        }
+    }
+
+    /** The Brush's live stroke: the pixels its worker fetched copied into its tiles, the splotch drawn in place. */
     private fun drawLiveStroke(canvas: Canvas, cam: Camera) {
         val brush = state.activeTool as? BrushTool
         val live = brush?.live ?: run {
             // A stroke that just ended stays drawn until the render that includes it arrives.
             val ended = liveFor
-            if (ended != null && liveBitmap != null) {
-                heldBitmap = liveBitmap
+            if (ended != null && liveTiles != null) {
+                heldTiles = liveTiles
                 heldPlace = doubleArrayOf(ended.x, ended.y, ended.width, ended.height)
                 heldUntil = state.revision
             }
-            liveBitmap = null
+            liveTiles = null
             liveFor = null
             return
         }
         if (liveFor == null || liveFor?.pixelsWide != live.pixelsWide || liveFor?.pixelsHigh != live.pixelsHigh || liveFor?.x != live.x || liveFor?.y != live.y) {
-            liveBitmap = Bitmap.createBitmap(live.pixelsWide.coerceAtLeast(1), live.pixelsHigh.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            liveTiles = LiveTiles(live.pixelsWide.coerceAtLeast(1), live.pixelsHigh.coerceAtLeast(1))
         }
         liveFor = live
-        val target = liveBitmap ?: return
-        live.dirty?.let { d ->
-            val (x, y, w, h) = d.toList()
-            if (w > 0 && h > 0) {
-                val buffer = EngineBridge.renderBuffer(w, h)
-                if (brush.livePixels(state.engine, x, y, w, h, buffer)) {
-                    val part = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    buffer.rewind()
-                    part.copyPixelsFromBuffer(buffer)
-                    Canvas(target).drawBitmap(part, x.toFloat(), y.toFloat(), REPLACE)
-                    part.recycle()
-                }
-            }
-            brush.drawn()
+        val target = liveTiles ?: return
+        // The worker's newest pixels; it redraws the canvas when it has more.
+        brush.onFrame = { postInvalidateOnAnimation() }
+        brush.takeFrame()?.let { f ->
+            val part = Bitmap.createBitmap(f.width, f.height, Bitmap.Config.ARGB_8888)
+            f.pixels.rewind()
+            part.copyPixelsFromBuffer(f.pixels)
+            target.paint(part, f.x, f.y)
+            part.recycle()
         }
-        canvas.drawBitmap(target, null, cam.toScreen(live.x, live.y, live.width, live.height, width, height), bitmapPaint)
+        target.draw(canvas, cam.toScreen(live.x, live.y, live.width, live.height, width, height), bitmapPaint)
     }
 
     /** The Export tool's slices, the automatic content slice, and the box being drawn or edited (with the upright [cam]), over its dotted grid when shown (with [viewCamera]). */
@@ -400,6 +436,9 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 
         /** Copies pixels as they are. */
         private val REPLACE = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) }
+
+        /** A live stroke tile's side, in splotch pixels. */
+        private const val TILE = 256
     }
 }
 
@@ -407,14 +446,14 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 // - EditorCanvasView: the artwork canvas view: renders, draws tool feedback, routes touch to the tool or navigation.
 // - rendered, renderedCamera, renderedRevision, rendering: the last render and whether one is under way.
 // - worker, main: the render thread and the main thread's handler.
-// - liveBitmap, liveFor: the Brush's live stroke bitmap and its stroke. livePath: a path tool's stroke in progress.
-// - heldBitmap, heldPlace, heldPath, heldUntil: a finished stroke drawn until a render of revision heldUntil arrives. pathPaint: a live path's paint.
+// - liveTiles, liveFor: the Brush's live stroke tiles and its stroke. LiveTiles: a splotch as 256-pixel tiles with a one-pixel apron; paint(part, x, y), draw(canvas, dst, paint). livePath: a path tool's stroke in progress.
+// - heldTiles, heldPlace, heldPath, heldUntil: a finished stroke drawn until a render of revision heldUntil arrives. pathPaint: a live path's paint.
 // - drawing, navigating: what the current touch does.
 // - follow(revision, camera): refresh when the editor moved on.
 // - refresh(): render again if needed and redraw.
 // - render(): render the document on the worker thread.
 // - onDraw: time for the tools (wet ink), the render moved to the camera, the live stroke, the Crop box, Export slices, overlays; every frame while wet ink moves.
-// - drawLiveStroke(canvas, cam): copy the stroke's dirty pixels in and draw its splotch; hold it when it ends.
+// - drawLiveStroke(canvas, cam): copy the stroke's newest worker pixels in and draw its splotch; hold it when it ends.
 // - followLivePath(): the active tool's stroke in progress; hold one that just ended. drawPath(canvas, path, cam): a live path in the primary colour. drawHeld(canvas, cam): a held stroke until its render arrives.
 // - drawSlices(canvas, cam, tool): the Export tool's slices and boxes, over its grid.
 // - drawGrid(canvas, cam, spacing): the export grid's dots. GRID_DOT, MIN_DOT_GAP: their paint and closest gap, 10 px.
@@ -422,4 +461,4 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 // - onHoverEvent(e): debug mode's hovering pen readings.
 // - Fingers: two fingers' centre, span and angle. centreAndSpan(e), sendHistory(e, i), send(kind, e, i), sendAt(...): touch to tool events.
 // - Quad: a render's size, camera and revision.
-// - SURROUND: the workspace colour. ERASER_TRAIL: an eraser's live stroke. REPLACE: a copy-as-is paint.
+// - SURROUND: the workspace colour. ERASER_TRAIL: an eraser's live stroke. REPLACE: a copy-as-is paint. TILE: live tile side, 256 px.

@@ -22,8 +22,9 @@ import org.json.JSONObject
  * bristles run out of ink (percent); and [wetEdges], how much darker the edges are than the middle
  * (percent).
  *
- * Wet ink (`docs/inkmodel.md`), off while [inkLoad] is 0: the ink a dab lays ([inkLoad]), the
- * carbon in it ([inkDensity]), the front's capillary suction ([absorbency]), how freely the
+ * Wet ink (`docs/inkmodel.md`), off while [inkLoad] is 0: the water a dab lays ([inkLoad], shown as
+ * Water load), the ink carried in it ([inkDensity], shown as Ink load), the strands' [bristleCount],
+ * hair length ([bristleLength]) and stiffness ([bristleStiffness], percent, 25 to 300), the front's capillary suction ([absorbency]), how freely the
  * capillaries carry it ([spread]), how much the fibre density varies, roughening the edge
  * ([feathering]), how fast the fibres absorb the carbon ([fixing]), how much that varies with the
  * paper grain ([granulation]), the evaporation on the way ([drying]) and how much of the dark edge
@@ -55,6 +56,8 @@ data class BrushToolSettings(
     val inkPaper: String = "document",
     val simulateStrands: Boolean = false,
     val bristleCount: Int = 64,
+    val bristleLength: Double = 100.0,
+    val bristleStiffness: Double = 100.0,
     val inkLoad: Double = 0.0,
     val inkDensity: Double = 80.0,
     val absorbency: Double = 50.0,
@@ -95,6 +98,8 @@ data class BrushToolSettings(
         .put("inkPaper", inkPaper)
         .put("simulateStrands", simulateStrands)
         .put("bristleCount", bristleCount)
+        .put("bristleLength", bristleLength)
+        .put("bristleStiffness", bristleStiffness)
         .put("inkLoad", inkLoad)
         .put("inkDensity", inkDensity)
         .put("absorbency", absorbency)
@@ -146,6 +151,8 @@ data class BrushToolSettings(
                 inkPaper = oneOf("inkPaper", d.inkPaper, com.extemporecreare.app.components.documents.PaperStocks.ink.keys.toList()),
                 simulateStrands = json.optBoolean("simulateStrands", d.simulateStrands),
                 bristleCount = json.optInt("bristleCount", d.bristleCount).coerceIn(1, 512),
+                bristleLength = percent("bristleLength", d.bristleLength, 25.0, 300.0),
+                bristleStiffness = percent("bristleStiffness", d.bristleStiffness, 25.0, 300.0),
                 inkLoad = percent("inkLoad", d.inkLoad),
                 inkDensity = percent("inkDensity", d.inkDensity),
                 absorbency = percent("absorbency", d.absorbency),

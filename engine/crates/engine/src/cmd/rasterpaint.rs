@@ -88,7 +88,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Brush Stroke",
         [],
         None,
-        "{points: [[x, y] | [x, y, pressure 0..1]…] (document points), view: {x, y, width, height} (the view's frame, document points), zoom: screen pixels per point (0.25–64 for a new splotch's resolution), locked?: id (the locked splotch: always painted, grown to take in the view), size: screen px (20; 0.5–5000, the dab's diameter; with locked: the splotch's pixels), hardness?: % (100), spacing?: % (25; 1–1000 of the dab's diameter), flow?: % (100; 1–100), opacity?: % (100; 1–100), pressureSize?: bool (true), color?: \"#rrggbb\" (default: the stroke colour, else the fill colour, else black), speedSize?: % (0–100, how much speed thins the dabs; it and the settings after it are off by default), speedFlow?: % (0–100, how much speed lowers their flow), taperIn?, taperOut?: screen px (0–2000, the lengths the stroke tapers over), streamline?: % (0–95, smoothing of the pen's path), pressureFlow?, pressureOpacity?: % (0–100, how much light pressure lowers each dab's flow and opacity), tip?: round|bristle, bristleCount?: integer (1–512, enables wet strands), tipAngleFrom?: fixed|direction|tilt, tipAngle?: degrees, tipRoundness?: % (5–100), grain?: none|paper, grainScale?: % (10–1000), grainStrength?: % (0–100), dryness?: % (0–100, how fast the bristles run dry), wetEdges?: % (0–100), inkPaper?: document|soft|xuan|gold|yunlong|cotton|fine|felt, inkLoad?: % (0–100, the water a dab lays for wet ink, 0 off), momentum?: % (wet bristle motion, 100), inkDensity?, absorbency?, spread?, feathering?, fixing?, granulation?, drying?, darkEdge?: % (docs/inkmodel.md)}; a point may also carry [x, y, pressure, time ms, tiltX, tiltY (degrees)] paint one whole stroke as the Brush tool does (begin, add, finish), one undo step → {id, created: bool, width, height}",
+        "{points: [[x, y] | [x, y, pressure 0..1]…] (document points), view: {x, y, width, height} (the view's frame, document points), zoom: screen pixels per point (0.25–64 for a new splotch's resolution), locked?: id (the locked splotch: always painted, grown to take in the view), size: screen px (20; 0.5–5000, the dab's diameter; with locked: the splotch's pixels), hardness?: % (100), spacing?: % (25; 1–1000 of the dab's diameter), flow?: % (100; 1–100), opacity?: % (100; 1–100), pressureSize?: bool (true), color?: \"#rrggbb\" (default: the stroke colour, else the fill colour, else black), speedSize?: % (0–100, how much speed thins the dabs; it and the settings after it are off by default), speedFlow?: % (0–100, how much speed lowers their flow), taperIn?, taperOut?: screen px (0–2000, the lengths the stroke tapers over), streamline?: % (0–95, smoothing of the pen's path), pressureFlow?, pressureOpacity?: % (0–100, how much light pressure lowers each dab's flow and opacity), tip?: round|bristle, bristleCount?: integer (1–512, enables wet strands), bristleLength?, bristleStiffness?: % (100; 25–300, the strands' hair length and stiffness), tipAngleFrom?: fixed|direction|tilt, tipAngle?: degrees, tipRoundness?: % (5–100), grain?: none|paper, grainScale?: % (10–1000), grainStrength?: % (0–100), dryness?: % (0–100, how fast the bristles run dry), wetEdges?: % (0–100), inkPaper?: document|soft|xuan|gold|yunlong|cotton|fine|felt, inkLoad?: % (0–100, the water a dab lays for wet ink, 0 off; shown as Water load), momentum?: % (wet bristle motion, 100), inkDensity? (shown as Ink load), absorbency?, spread?, feathering?, fixing?, granulation?, drying?, darkEdge?: % (docs/inkmodel.md)}; a point may also carry [x, y, pressure, time ms, tiltX, tiltY (degrees)] paint one whole stroke as the Brush tool does (begin, add, finish), one undo step → {id, created: bool, width, height}",
         has_doc,
         stroke_cmd
     )]
@@ -127,6 +127,9 @@ struct Brush {
     wet_edges: f64,
     /// Wet ink on absorbent paper, when on (`inkLoad` above 0).
     bristle_count: Option<usize>,
+    /// Strand hair length and bending stiffness relative to the defaults (1 = neutral).
+    bristle_length: f64,
+    bristle_stiffness: f64,
     ink: Option<InkParams>,
 }
 
@@ -479,6 +482,8 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         bristle_count: if p.get("bristleCount").is_some_and(|v| !v.is_null()) {
             Some(number(p, "bristleCount", 64., (1., 512.), C)?.round() as usize)
         } else { None },
+        bristle_length: number(p, "bristleLength", 100.0, (25.0, 300.0), C)? / 100.0,
+        bristle_stiffness: number(p, "bristleStiffness", 100.0, (25.0, 300.0), C)? / 100.0,
         ink: None,
     };
     let mut brush = brush;
@@ -491,6 +496,7 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         };
         brush.ink = Some(InkParams {
             stock,
+            seed: s.doc()?.doc.setup.paper_seed,
             load,
             density: pc("inkDensity", 80.0)?,
             absorbency: pc("absorbency", 50.0)?,

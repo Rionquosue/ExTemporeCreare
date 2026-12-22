@@ -681,6 +681,13 @@ name = "etc-ink"
 version = "0.1.0"
 
 [[package]]
+name = "etc-penreplay"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "etcfile"
 version = "0.1.0"
 dependencies = [
@@ -2678,6 +2685,7 @@ dependencies = [
  "chrono",
  "craft-image-codecs",
  "craft-stream-codecs",
+ "etc-ink",
  "flate2",
  "image",
  "jpeg-encoder",

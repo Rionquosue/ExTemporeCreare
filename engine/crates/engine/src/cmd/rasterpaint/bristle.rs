@@ -2,19 +2,28 @@
 use super::inkflow::grain::Grain;
 use super::*;
 use etc_ink::{Paper, Settings, Sheet};
-use vectorcraft_doc::paper::PaperStock;
+use vectorcraft_doc::paper::{PaperSheet, PaperStock};
 
 #[derive(Clone, Copy)]
 struct Stock {
     stock: PaperStock,
+    seed: u64,
+    sheet: PaperSheet,
     grain: Grain,
     xf: Affine,
     scale: f64,
 }
+impl Stock {
+    /// Emboss slope term under backing pixel (x, y).
+    fn emboss(&self, x: usize, y: usize) -> f32 {
+        let at = self.xf * Point::new(x as f64 + 0.5, y as f64 + 0.5);
+        self.sheet.emboss_slope(at.x / self.scale, at.y / self.scale)
+    }
+}
 impl Paper for Stock {
     fn relief(&self, x: usize, y: usize) -> f32 {
         let at = self.xf * Point::new(x as f64 + 0.5, y as f64 + 0.5);
-        self.stock.relief(at.x / self.scale, at.y / self.scale)
+        self.sheet.relief(at.x / self.scale, at.y / self.scale)
     }
     fn factors(&self, x: usize, y: usize) -> [f32; 3] {
         let at = self.xf * Point::new(x as f64 + 0.5, y as f64 + 0.5);
@@ -49,6 +58,8 @@ impl Wet {
         let (scale, gain) = b.grain.unwrap_or((1., 0.));
         let mut settings = Settings::default();
         settings.bristles.count = b.bristle_count.unwrap_or(settings.bristles.count);
+        settings.bristles.length = b.bristle_length;
+        settings.bristles.stiffness = b.bristle_stiffness;
         settings.strands = b.bristle_count.is_some() || std::env::var("ETC_INK_STRANDS").as_deref() == Ok("1");
         settings.split_tufts = std::env::var("ETC_SPLIT_TUFTS").as_deref() == Ok("1");
         settings.load = ink.load / 0.6;
@@ -68,6 +79,7 @@ impl Wet {
                 && w.color == b.color
                 && w.opacity == b.opacity
                 && w.paper.stock == ink.stock
+                && w.paper.seed == ink.seed
                 && w.paper.scale == scale
                 && w.paper.xf == xf
                 && w.under.dimensions() == base.dimensions()
@@ -81,6 +93,8 @@ impl Wet {
             sheet: Sheet::new(base.width() as usize, base.height() as usize, settings),
             paper: Stock {
                 stock: ink.stock,
+                seed: ink.seed,
+                sheet: ink.stock.sheet(ink.seed),
                 grain: Grain::new(ink.stock, xf),
                 xf,
                 scale,
@@ -116,10 +130,12 @@ impl Wet {
         let a = (1. - (-depth as f64).exp()) * self.opacity;
         let rest = base[3] as f64 / 255. * (1. - a);
         let alpha = a + rest;
+        // Embossed light on the ink (seeded sheets; 0 elsewhere).
+        let lit = 1. + f64::from(vectorcraft_doc::paper::EMBOSS_INK) * f64::from(self.paper.emboss(x as usize, y as usize));
         let mut out = [0; 4];
         out[3] = (alpha * 255.).round() as u8;
         for i in 0..3 {
-            out[i] = ((self.color[i] * 255. * a + base[i] as f64 * rest) / alpha).round() as u8;
+            out[i] = ((self.color[i] * 255. * a * lit + base[i] as f64 * rest) / alpha).round().clamp(0., 255.) as u8;
         }
         out
     }
@@ -212,4 +228,4 @@ impl Stroke {
     }
 }
 // GLOSSARY
-// Wet retains a sheet and the pixels under its wash. Stock samples document-space fibres.
+// Wet retains a sheet and the pixels under its wash. Stock samples document-space fibres and the seed-resolved paper sheet (relief, emboss).

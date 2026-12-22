@@ -1,6 +1,7 @@
 //! Wet bristle simulation. Coordinates are backing pixels, time is milliseconds.
 use std::f64::consts::PI;
 mod filaments;
+pub mod paper;
 use filaments::{Contact, Pose};
 pub const MAX_BRISTLES: usize = 512;
 
@@ -28,6 +29,10 @@ pub struct BristleSettings {
     pub outer_threshold: f64,
     pub outer_width: f64,
     pub outer_flow: f64,
+    /// Free length of the hairs relative to the brush radius. 1 is neutral.
+    pub length: f64,
+    /// Bending stiffness of every hair relative to its material default. 1 is neutral.
+    pub stiffness: f64,
 }
 impl Default for BristleSettings {
     fn default() -> Self {
@@ -52,6 +57,8 @@ impl Default for BristleSettings {
             outer_threshold: 0.09,
             outer_width: 1.0,
             outer_flow: 0.78,
+            length: 1.0,
+            stiffness: 1.0,
         }
     }
 }
@@ -241,7 +248,9 @@ impl Brush {
                 BristleSettings::default()
             },
             rods: if s.strands {
-                (0..n).map(filaments::Rod::new).collect()
+                (0..n)
+                    .map(|i| filaments::Rod::new(i, s.bristles.stiffness))
+                    .collect()
             } else {
                 vec![]
             },

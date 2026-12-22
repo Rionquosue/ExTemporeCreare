@@ -41,6 +41,15 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 - `src/cmd/rasterpaint/inkmaps.rs`: the Brush's built-in ink images: `bristle_tip`, `paper_grain` (procedural, made once), `sample_tip`, `sample_grain`; `TIP_SIZE`, `GRAIN_SIZE`.
 - `src/presets.rs`: built-in preset libraries read from `tools/Libraries/presets/<kind>/`. `Kind` (`Brushes`, `Symbols`, `Swatches`, `Gradients`, `Patterns`, `GraphicStyles`), `Entry` (one `index.json` row); `set_root`, `root`, `entries`, `entry`, `bytes`, `library`.
 
+## engine/crates/ink-sim and doc (seeded paper)
+
+- `ink-sim/src/paper.rs`: the procedural Xuan generator: `PaperParams` (`set`, `entries`, `clamped`), `PaperTile` (relief, surface, `limiter_max`, `floor`), `generate`, `display`, `slope`; `FLOOR_SIGMA_MIN`, `GRAIN_SIGMA_MIN`, `DMAX_MAX`, `LOW_PCT_MIN`. `BristleSettings` gains `length` and `stiffness`.
+- `doc/src/paper.rs`: `PaperSheet` (a stock resolved for one seed: `relief`, `emboss_slope`); `PaperStock::seeded`, `prepare`, `sheet`; `EMBOSS_PAPER`, `EMBOSS_INK`.
+
+## engine/crates/penreplay (`etc-penreplay`, development macro)
+
+- `src/main.rs`: replays JSON pen strokes into a running emulator over its gRPC `streamInputEvent`: `Link` (one HTTP/2 stream: `open`, `send`, `close`), `pen_message`, `frame`, `header`, protobuf helpers `varint`, `field_varint`, `field_bytes`.
+
 ## engine/crates/bridge (interface layer, `libetcbridge.so`)
 
 - `src/sessions.rs`: `Bridge` (one engine session, its pending save, the objects and document at the last press (`gesture_ids`, `gesture_doc`), the live Brush `stroke` and `splotch_cache`); `create`, `destroy`, `with`: open sessions by handle.
@@ -107,7 +116,7 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 ## tools (dial tools)
 
 - `Brush/BrushPresets.kt`: `BrushPresets` (the raster Brush's built-in presets from the `presets/raster-brushes` assets: `all`, `matching`), `Preset`.
-- `Brush/BrushTool.kt`: `BrushTool` (live raster strokes into splotches; engine `hand` chosen, no input): `LiveStroke`, `live`, `locked`, `setLocked`, `livePixels`, `drawn`; `Brush/BrushToolSettings.kt`: `BrushToolSettings`.
+- `Brush/BrushTool.kt`: `BrushTool` (live raster strokes into splotches; engine `hand` chosen, no input): `LiveStroke`, `Frame`, `live`, `locked`, `setLocked`, `takeFrame`, `onFrame` (the stroke's engine work runs on one worker thread); `Brush/BrushToolSettings.kt`: `BrushToolSettings`.
 - `Marker/MarkerTool.kt`: `MarkerTool` (engine `paintbrush` / `blobBrush`; was the Brush tool); `Marker/MarkerToolSettings.kt`: `MarkerTip` (`ROUND`, `OVAL`, `CHISEL`), `TipOrientation` (`FIXED`, `TILT`, `ROTATION`, falling back to tilt without barrel rotation), `MarkerToolSettings`. `MarkerTool.TIP_BRUSH` is the document Calligraphic brush that draws the Paintbrush's oval and chisel tips.
 - `Pen/PenTool.kt`: `PenTool` (engine `pen`); `Pen/PenToolSettings.kt`: `PenToolSettings`.
 - `Eraser/EraserTool.kt`: `EraserTool` (engine `eraser`); `Eraser/EraserToolSettings.kt`: `EraserToolSettings`.
@@ -130,7 +139,7 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 - `editor/EditorScreen.kt`: `EditorScreen` (the workspace layout), `EditorRequests` (pickers).
 - `editor/ToolSettingsHost.kt`: `ToolSettingsHost`: the active tool's settings window.
 - `canvas/Camera.kt`: `Camera` (centre, zoom, View Flip, rotation): `toDoc`, `toDocDirection`, `viewport`, `matrix`, `upright`, `screenTurn`, `toScreen`, `panned`, `zoomedAbout`, `navigated`, `fit`, `turn`, `normalized`.
-- `canvas/EditorCanvasView.kt`: `EditorCanvasView`: renders the document on a worker thread, draws the Brush's live stroke, Crop box, Export slices and tool overlays; stylus or one finger draws, two fingers pan and zoom; `follow`, `refresh`.
+- `canvas/EditorCanvasView.kt`: `EditorCanvasView`: renders the document on a worker thread, draws the Brush's live stroke (`LiveTiles`: 256-pixel tiles), Crop box, Export slices and tool overlays; stylus or one finger draws, two fingers pan and zoom; `follow`, `refresh`.
 - `canvas/OverlayPainter.kt`: `OverlayPainter`: tool overlays and canvas boxes.
 - `topbar/TopBar.kt`: `TopBar` (Menu, then Save, Undo, Redo, Flip, Export as labelled pills; no branding), `MenuEntry`, `BAR_HEIGHT`.
 - `dial/RotaryDial.kt`: `RotaryDial`: the ring of tools turning beneath the 45° active sight, the active tool gold with a glow, a settings chevron beside it, an inner disc for the caller's controls; `DIAL_DIAMETER`, `INNER`.

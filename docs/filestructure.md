@@ -128,8 +128,10 @@ EXTEMPORECREARE
 |       |-- engine/
 |       |-- etcfile/
 |       |-- geom/
+|       |-- ink-sim/
 |       |-- pathops/
 |       |-- pdf/
+|       |-- penreplay/
 |       |-- render/
 |       |-- svg/
 |       |-- testkit/

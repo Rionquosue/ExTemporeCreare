@@ -325,6 +325,10 @@ pub struct DocSetup {
     pub background: Background,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paper: Option<crate::paper::PaperStock>,
+    /// Seed of the generated paper sheet (Xuan, Gold Fleck), so the file always opens with the same
+    /// texture. New documents draw one; files from before it use 0.
+    #[serde(default)]
+    pub paper_seed: u64,
     /// Character panel menu › System Layout: every text object advances by whole points. Off by
     /// default and for documents from before it, and saved only when on.
     /// <https://helpx.adobe.com/illustrator/desktop/design-with-text/edit-format-text/turn-fractional-character-widths-off-or-on.html>
@@ -360,6 +364,7 @@ impl Default for DocSetup {
             export_text: ExportText::Editable,
             background: Background::Transparent,
             paper: None,
+            paper_seed: 0,
             system_layout: false,
             align_new_objects_to_pixel_grid: false,
         }

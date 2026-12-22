@@ -17,6 +17,8 @@ symbol-read-count = []
 locked-artboard-count = []
 
 [dependencies]
+# Seeded procedural paper (Xuan and Gold Fleck relief), shared with the wet brush.
+etc-ink = { path = "../ink-sim" }
 vectorcraft-geom = { workspace = true }
 vectorcraft-color = { workspace = true }
 kurbo = { workspace = true }

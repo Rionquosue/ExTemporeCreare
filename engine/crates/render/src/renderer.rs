@@ -282,17 +282,32 @@ impl Renderer {
             use vello_cpu::color::PremulRgba8;
             use std::sync::OnceLock;
             static DISPLAY: [OnceLock<Arc<Pixmap>>; 7] = [const { OnceLock::new() }; 7];
+            // Seeded sheets (Xuan, Gold Fleck) differ per document: keep one tile per seed.
+            static SEEDED: std::sync::Mutex<Vec<(usize, u64, Arc<Pixmap>)>> = std::sync::Mutex::new(Vec::new());
+            let seed = f.doc.setup.paper_seed;
             let make = || {
                 let side = stock.display_side() as u16;
-                let pixels = stock.display_pixels().map(|[r,g,b]| {
+                let pixels = stock.display_pixels(seed).map(|[r,g,b]| {
                     let [r,g,b,a] = f.ink.fixed8([r,g,b,255]);
                     PremulRgba8 { r,g,b,a }
                 }).collect();
                 Arc::new(Pixmap::from_parts(pixels, side, side))
             };
-            let tile = if matches!(f.ink, Ink::Display) {
+            let tile = if !matches!(f.ink, Ink::Display) {
+                make()
+            } else if stock.seeded() {
+                let mut kept = SEEDED.lock().unwrap_or_else(|e| e.into_inner());
+                match kept.iter().find(|(s, k, _)| *s == stock as usize && *k == seed) {
+                    Some((_, _, t)) => t.clone(),
+                    None => {
+                        let t = make();
+                        kept.push((stock as usize, seed, t.clone()));
+                        t
+                    }
+                }
+            } else {
                 DISPLAY[stock as usize].get_or_init(make).clone()
-            } else { make() };
+            };
             ctx.set_transform(f.view);
             ctx.reset_paint_transform();
             ctx.set_paint(vello_cpu::Image {

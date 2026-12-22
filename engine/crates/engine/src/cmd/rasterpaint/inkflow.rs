@@ -25,6 +25,8 @@ pub(super) mod grain;
 #[derive(Clone, Debug)]
 pub struct InkParams {
     pub stock: PaperStock,
+    /// The document's paper seed (seeded stocks generate their sheet from it).
+    pub seed: u64,
     /// The amount of ink a fully covered pixel gets, and the carbon in it.
     pub load: f64,
     pub density: f64,
@@ -125,6 +127,8 @@ pub struct Wetted {
 /// A stroke's wet ink.
 pub struct InkSim {
     p: InkParams,
+    /// The paper's sheet for the document seed.
+    sheet: vectorcraft_doc::paper::PaperSheet,
     k: Constants,
     fibres: grain::Grain,
     /// Splotch pixels a cell, the splotch's size in cells, and its pixels → document map.
@@ -227,6 +231,7 @@ impl InkSim {
         let b = ((px_per_point * FIBRE_POINTS).floor() as u32).max(1);
         let (gw, gh) = (i64::from(w).div_euclid(i64::from(b)) + 1, i64::from(h).div_euclid(i64::from(b)) + 1);
         InkSim {
+            sheet: p.stock.sheet(p.seed),
             fibres: grain::Grain::new(p.stock, xf),
             p,
             k,
@@ -260,7 +265,7 @@ impl InkSim {
     /// Den_ave + 2·Stddev·(rand − 0.5), Den_ave = 1), fixed to the document.
     fn edge_density(&self, at: Point, seed: u64) -> f32 {
         let r = hash01((at.x * 2.0 / FIBRE_POINTS).floor() as i64, (at.y * 2.0 / FIBRE_POINTS).floor() as i64, seed);
-        let relief = self.p.stock.relief(at.x, at.y);
+        let relief = self.sheet.relief(at.x, at.y);
         1.0 + 2.0 * self.k.sigma * (0.8 * r + 0.2 * relief - 0.5)
     }
 
@@ -274,7 +279,7 @@ impl InkSim {
         let west = self.edge_density(pt(fx, fy + 0.5), 7);
         let north = self.edge_density(pt(fx + 0.5, fy), 13);
         let at = pt(fx + 0.5, fy + 0.5);
-        let grain = self.p.stock.relief(at.x, at.y);
+        let grain = self.sheet.relief(at.x, at.y);
         // How wet it has been: the most any of the layer's splotches remembers here.
         let mem = self
             .wetted
@@ -941,7 +946,7 @@ mod tests {
     use super::*;
 
     fn params() -> InkParams {
-        InkParams { stock: PaperStock::Soft, load: 0.6, density: 1.0, absorbency: 0.5, spread: 0.5, feathering: 0.5, fixing: 0.5, granulation: 0.0, drying: 0.2, dark_edge: 0.0, color: [0.0, 0.0, 0.0] }
+        InkParams { stock: PaperStock::Soft, seed: 0, load: 0.6, density: 1.0, absorbency: 0.5, spread: 0.5, feathering: 0.5, fixing: 0.5, granulation: 0.0, drying: 0.2, dark_edge: 0.0, color: [0.0, 0.0, 0.0] }
     }
 
     /// A 40-pixel disc of ink on a 200-pixel splotch at 1 px a point, settled.
@@ -1095,7 +1100,7 @@ mod tests {
 // - `DIRS`: the 4 neighbours. `ORIGIN`, `SRC`, `FULLED`, `NET`, `TOUCHED`: cell flags. `NONE`: no index.
 // - `Paper`: a cell's east and south edge fibre densities, its own density, grain and memory. `Cell`: a cell's paper, source ink and carbon, held ink and suspended carbon, deposit, pressure, wettest this stroke, flags.
 // - `Wetted`: a splotch's paper memory read back (pixels, size, document → pixel map). `record_wetted`: add where this stroke's water went to it.
-// - `InkSim`: a stroke's wet ink: the cells, the network and touched lists, the balance, steps owed, changed cells, scratch.
+// - `InkSim`: a stroke's wet ink: its paper sheet (resolved for the seed), the cells, the network and touched lists, the balance, steps owed, changed cells, scratch.
 // - `Constants`, `Constants::of`: the model's constants from the settings. `hash01`: hashed noise for the fibre densities. `take_in`: grow a box to take in a cell. `Source`: a source region found in a step, with its reservoir and outflow.
 // - `InkSim::new`: wet ink for a splotch. `edge_density`: an edge's fibre density (eq. 1). `paper_at`: the paper at a cell, fixed to the document. `ensure`, `hold`, `reach`: hold the cells round some pixels.
 // - `deposit`: a dab adds a cell to the source region. `list`: list a cell in the network and as touched. `mark_changed`, `take_changed`: cells changed for the canvas. `is_dry`, `advance`, `settle`: time passing, and running until the diffusion stops.

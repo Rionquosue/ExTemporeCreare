@@ -25,7 +25,8 @@ import com.extemporecreare.app.ui.tools.ToolSettingsWindow
  * hardness, spacing, flow, opacity, pressure sizing, and the Lock canvas toggle; then the ink
  * settings: Dynamics (speed, taper, streamline, pressure on flow and opacity), Tip (round or
  * bristle, what turns it, angle, roundness), Grain (none or paper, scale, strength) and Ink
- * (dryness, wet edges), then Wet ink (`docs/inkmodel.md`: load, which turns it on, ink density,
+ * (dryness, wet edges), then Wet ink (`docs/inkmodel.md`: water load, which turns it on, strands
+ * with bristle count, length and stiffness, ink load,
  * absorbency, spread, feathering, fixing, granulation, drying, dark edge).
  */
 @Composable
@@ -82,13 +83,15 @@ fun BrushToolSettingsPanel(tool: BrushTool, engine: EngineBridge, onResult: (Too
         SettingSlider("Dryness", s.dryness, 0.0, 100.0, "%", { set(s.copy(dryness = it)) }, whole = true)
         SettingSlider("Wet edges", s.wetEdges, 0.0, 100.0, "%", { set(s.copy(wetEdges = it)) }, whole = true)
         SettingNote("WET INK")
-        SettingSlider("Load (0: off)", s.inkLoad, 0.0, 100.0, "%", { set(s.copy(inkLoad = it)) }, whole = true)
+        SettingSlider("Water load (0: off)", s.inkLoad, 0.0, 100.0, "%", { set(s.copy(inkLoad = it)) }, whole = true)
         if (s.wetInk) {
             if (s.tip == BrushToolSettings.TIP_BRISTLE) {
                 SettingSwitch("Simulate strands", s.simulateStrands) { set(s.copy(simulateStrands = it)) }
                 if (s.simulateStrands) {
                     SettingSlider("Bristle count", s.bristleCount.toDouble(), 1.0, 512.0, "",
                         { set(s.copy(bristleCount = kotlin.math.round(it).toInt().coerceIn(1, 512))) }, whole = true)
+                    SettingSlider("Bristle length", s.bristleLength, 25.0, 300.0, "%", { set(s.copy(bristleLength = it)) }, whole = true)
+                    SettingSlider("Bristle stiffness", s.bristleStiffness, 25.0, 300.0, "%", { set(s.copy(bristleStiffness = it)) }, whole = true)
                     if (s.taperOut > 0.0 || s.dryness > 0.0) {
                         SettingNote("Set Dryness and Taper out to zero for strand simulation.")
                     }
@@ -96,7 +99,7 @@ fun BrushToolSettingsPanel(tool: BrushTool, engine: EngineBridge, onResult: (Too
             }
             PaperPicker(s.inkPaper, PaperStocks.ink) { set(s.copy(inkPaper = it)) }
             if (s.inkPaper == "document") SettingNote("Blank documents use Soft Xuan for ink.")
-            SettingSlider("Ink density", s.inkDensity, 0.0, 100.0, "%", { set(s.copy(inkDensity = it)) }, whole = true)
+            SettingSlider("Ink load", s.inkDensity, 0.0, 100.0, "%", { set(s.copy(inkDensity = it)) }, whole = true)
             SettingSlider("Absorbency", s.absorbency, 0.0, 100.0, "%", { set(s.copy(absorbency = it)) }, whole = true)
             SettingSlider("Spread", s.spread, 0.0, 100.0, "%", { set(s.copy(spread = it)) }, whole = true)
             SettingSlider("Feathering", s.feathering, 0.0, 100.0, "%", { set(s.copy(feathering = it)) }, whole = true)
