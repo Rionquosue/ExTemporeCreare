@@ -53,6 +53,8 @@ data class BrushToolSettings(
     val dryness: Double = 0.0,
     val wetEdges: Double = 0.0,
     val inkPaper: String = "document",
+    val simulateStrands: Boolean = false,
+    val bristleCount: Int = 64,
     val inkLoad: Double = 0.0,
     val inkDensity: Double = 80.0,
     val absorbency: Double = 50.0,
@@ -91,6 +93,8 @@ data class BrushToolSettings(
         .put("dryness", dryness)
         .put("wetEdges", wetEdges)
         .put("inkPaper", inkPaper)
+        .put("simulateStrands", simulateStrands)
+        .put("bristleCount", bristleCount)
         .put("inkLoad", inkLoad)
         .put("inkDensity", inkDensity)
         .put("absorbency", absorbency)
@@ -140,6 +144,8 @@ data class BrushToolSettings(
                 dryness = percent("dryness", d.dryness),
                 wetEdges = percent("wetEdges", d.wetEdges),
                 inkPaper = oneOf("inkPaper", d.inkPaper, com.extemporecreare.app.components.documents.PaperStocks.ink.keys.toList()),
+                simulateStrands = json.optBoolean("simulateStrands", d.simulateStrands),
+                bristleCount = json.optInt("bristleCount", d.bristleCount).coerceIn(1, 512),
                 inkLoad = percent("inkLoad", d.inkLoad),
                 inkDensity = percent("inkDensity", d.inkDensity),
                 absorbency = percent("absorbency", d.absorbency),

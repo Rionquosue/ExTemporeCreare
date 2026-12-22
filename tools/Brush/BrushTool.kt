@@ -163,6 +163,9 @@ class BrushTool(store: ToolSettingsStore) : EngineTool<BrushToolSettings>(NAME, 
             .put("granulation", s.granulation)
             .put("drying", s.drying)
             .put("darkEdge", s.darkEdge)
+        if (s.simulateStrands && s.tip == BrushToolSettings.TIP_BRISTLE && s.wetInk) {
+            params.put("bristleCount", s.bristleCount.coerceIn(1, 512))
+        }
         locked?.let { params.put("locked", it) }
         val begun = EngineAnswer(engine.paintBegin(params.toString()))
         val f = begun.okObject ?: run {

@@ -84,6 +84,16 @@ fun BrushToolSettingsPanel(tool: BrushTool, engine: EngineBridge, onResult: (Too
         SettingNote("WET INK")
         SettingSlider("Load (0: off)", s.inkLoad, 0.0, 100.0, "%", { set(s.copy(inkLoad = it)) }, whole = true)
         if (s.wetInk) {
+            if (s.tip == BrushToolSettings.TIP_BRISTLE) {
+                SettingSwitch("Simulate strands", s.simulateStrands) { set(s.copy(simulateStrands = it)) }
+                if (s.simulateStrands) {
+                    SettingSlider("Bristle count", s.bristleCount.toDouble(), 1.0, 512.0, "",
+                        { set(s.copy(bristleCount = kotlin.math.round(it).toInt().coerceIn(1, 512))) }, whole = true)
+                    if (s.taperOut > 0.0 || s.dryness > 0.0) {
+                        SettingNote("Set Dryness and Taper out to zero for strand simulation.")
+                    }
+                }
+            }
             PaperPicker(s.inkPaper, PaperStocks.ink) { set(s.copy(inkPaper = it)) }
             if (s.inkPaper == "document") SettingNote("Blank documents use Soft Xuan for ink.")
             SettingSlider("Ink density", s.inkDensity, 0.0, 100.0, "%", { set(s.copy(inkDensity = it)) }, whole = true)

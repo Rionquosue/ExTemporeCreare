@@ -48,6 +48,9 @@ impl Wet {
         }
         let (scale, gain) = b.grain.unwrap_or((1., 0.));
         let mut settings = Settings::default();
+        settings.bristles.count = b.bristle_count.unwrap_or(settings.bristles.count);
+        settings.strands = b.bristle_count.is_some() || std::env::var("ETC_INK_STRANDS").as_deref() == Ok("1");
+        settings.split_tufts = std::env::var("ETC_SPLIT_TUFTS").as_deref() == Ok("1");
         settings.load = ink.load / 0.6;
         settings.strength *= ink.density / 0.35;
         settings.gain *= gain / 0.7 * (0.85 + ink.granulation);

@@ -1,5 +1,61 @@
 //! Wet bristle simulation. Coordinates are backing pixels, time is milliseconds.
 use std::f64::consts::PI;
+mod filaments;
+use filaments::{Contact, Pose};
+pub const MAX_BRISTLES: usize = 512;
+
+/// Strand mechanics. Times are milliseconds, lateral distances are strand pitches.
+/// The count changes the resolution of the brush, not its total supply.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BristleSettings {
+    pub count: usize,
+    pub attraction: f64,
+    pub spread_gap: f64,
+    pub join_ms: f64,
+    pub break_ms: f64,
+    pub exchange_ms: f64,
+    pub pull: f64,
+    pub contact_radius: f64,
+    pub gap_loss: f64,
+    pub capacity: f64,
+    pub pigment_release: f64,
+    pub load_variation: f64,
+    pub dwell_ms: f64,
+    pub base_transfer: f64,
+    pub pressure_transfer: f64,
+    pub dwell_transfer: f64,
+    pub outer_reach: f64,
+    pub outer_threshold: f64,
+    pub outer_width: f64,
+    pub outer_flow: f64,
+}
+impl Default for BristleSettings {
+    fn default() -> Self {
+        Self {
+            count: 64,
+            attraction: 2.1,
+            spread_gap: 0.52,
+            join_ms: 28.0,
+            break_ms: 12.0,
+            exchange_ms: 18.0,
+            pull: 0.38,
+            contact_radius: 0.56,
+            gap_loss: 2.5,
+            capacity: 1.0,
+            pigment_release: 0.977,
+            load_variation: 0.045,
+            dwell_ms: 14.0,
+            base_transfer: 0.73,
+            pressure_transfer: 0.24,
+            dwell_transfer: 0.19,
+            outer_reach: 1.0,
+            outer_threshold: 0.09,
+            outer_width: 1.0,
+            outer_flow: 0.78,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub gradient: f64,
@@ -26,6 +82,11 @@ pub struct Settings {
     pub mixing: f64,
     /// Contact response below the belly of the brush. Neutral values are zero.
     pub tip_trim: f64,
+    pub bristles: BristleSettings,
+    /// Resolve wet strands with capillary bridges and independent longitudinal loads.
+    pub strands: bool,
+    /// Earlier four-tuft approximation. Strand mode supersedes it.
+    pub split_tufts: bool,
     pub fan: f64,
     pub open_ms: f64,
     pub lift_ms: f64,
@@ -67,6 +128,9 @@ impl Default for Settings {
             pooling: 0.,
             mixing: 1.,
             tip_trim: 0.,
+            bristles: BristleSettings::default(),
+            strands: false,
+            split_tufts: false,
             fan: 0.,
             open_ms: 24.,
             lift_ms: 48.,
@@ -129,7 +193,14 @@ impl Reservoir {
 }
 #[derive(Clone, Default)]
 struct Brush {
-    rows: [[Reservoir; 10]; 8],
+    mechanics: BristleSettings,
+    contact_order: Vec<usize>,
+    bundles: Vec<filaments::Bundle>,
+    rods: Vec<filaments::Rod>,
+    rows: Vec<[Reservoir; 10]>,
+    bridges: Vec<f64>,
+    centers: Vec<f64>,
+    pigment_feed: f64,
     splay: f64,
     velocity: [f64; 2],
     lag: [f64; 2],
@@ -137,21 +208,49 @@ struct Brush {
 }
 impl Brush {
     fn geometry(&mut self) {
+        let count = self.rows.len();
         for (b, row) in self.rows.iter_mut().enumerate() {
-            let z = (b as f64 + 0.5) / 4. - 1.;
+            let z = if self.rods.is_empty() {
+                (b as f64 + 0.5) / (count as f64 / 2.) - 1.
+            } else {
+                let [x, y] = self.rods[b].section;
+                x.hypot(y)
+            };
             for (j, t) in row.iter_mut().enumerate() {
                 let u = (j as f64 + 0.5) / 10.;
                 let r = 0.36 + 0.64 * (u * PI * 0.62).sin();
                 let f = self.splay * (1. - u).powf(1.6);
                 let solid = 0.42 * PI * r * r;
                 let area = PI * r * r * (1. + 0.82 * f) * (1. - 0.55 * f) - solid;
-                t.cap = area * (1. - 0.38 * z * z) * 1130000. / 80.;
+                t.cap = area * (1. - 0.38 * z * z) * 1130000. * self.mechanics.capacity
+                    / (10 * count) as f64;
                 t.gap = (area / solid).sqrt();
             }
         }
     }
     fn new(s: Settings) -> Self {
-        let mut a = Self::default();
+        let n = if s.strands {
+            s.bristles.count.clamp(1, MAX_BRISTLES)
+        } else {
+            8
+        };
+        let mut a = Self {
+            mechanics: if s.strands {
+                s.bristles
+            } else {
+                BristleSettings::default()
+            },
+            rods: if s.strands {
+                (0..n).map(filaments::Rod::new).collect()
+            } else {
+                vec![]
+            },
+            rows: vec![[Reservoir::default(); 10]; n],
+            centers: (0..n).map(|i| i as f64 + 0.5).collect(),
+            bridges: vec![0.; n + 1],
+            ..Self::default()
+        };
+        a.pack();
         a.geometry();
         for (b, row) in a.rows.iter_mut().enumerate() {
             for (j, t) in row.iter_mut().enumerate() {
@@ -160,8 +259,17 @@ impl Brush {
                     * 0.84
                     * s.strength
                     * (1.
-                        + s.gradient * (1. - 1.85 * j as f64 / 9. + 0.23 * (b as f64 * 2.4).cos()));
+                        + s.gradient
+                            * (1. - 1.85 * j as f64 / 9.
+                                + if s.strands {
+                                    s.bristles.load_variation * (b as f64 * 2.4).cos()
+                                } else {
+                                    0.23 * (b as f64 * 2.4).cos()
+                                }));
             }
+        }
+        if s.strands {
+            a.clump(140.);
         }
         a
     }
@@ -208,8 +316,75 @@ impl Brush {
                 let dv = (root.cap - root.water).max(0.);
                 self.feed += dv;
                 root.water += dv;
-                root.ink += dv * 0.84 * s.strength * (1. - 0.85 * s.gradient);
+                let dm = dv * 0.84 * s.strength * (1. - 0.85 * s.gradient);
+                self.pigment_feed += dm;
+                root.ink += dm;
             }
+            if s.strands {
+                self.mix_bases(dt);
+                self.clump(dt);
+            }
+        }
+    }
+    // Each bridge contracts the gap between neighbouring hairs. Elastic
+    // resistance increases with spread and the strand's fixed rest spacing.
+    fn clump(&mut self, dt: f64) {
+        for i in 1..self.rows.len() {
+            if self.rods[i].bundle != self.rods[i - 1].bundle {
+                continue;
+            }
+            let (left, right) = self.rows.split_at_mut(i);
+            let a = &mut left[i - 1];
+            let b = &mut right[0];
+            let wet = (a[0].water / a[0].cap)
+                .min(b[0].water / b[0].cap)
+                .clamp(0., 1.);
+            let spacing = 1. + 0.32 * (i as f64 * 1.72).sin() + 0.15 * (i as f64 * 3.77).cos();
+            let separation = self.rods[i].gap;
+            let gap = spacing * (1. + self.mechanics.spread_gap * self.splay) * separation;
+            // Bico et al. (2004): L_dry^4 = 9 B d²/(2 gamma).
+            // Normalized pitch, rigidity and surface tension. A meniscus
+            // can bind the tips only if they have enough free length.
+            let rigidity = (self.rods[i - 1].stiffness + self.rods[i].stiffness) * 0.5;
+            let tension = self.mechanics.attraction * wet;
+            let dry = (4.5 * rigidity * gap * gap / tension.max(1e-8))
+                .sqrt()
+                .sqrt();
+            let free = 1.6 - 0.45 * self.splay;
+            let target = ((free - dry) * 3.).clamp(0., 1.);
+            let bridge = &mut self.bridges[i];
+            *bridge += (target - *bridge)
+                * (1.
+                    - (-dt
+                        / if target > *bridge {
+                            self.mechanics.join_ms
+                        } else {
+                            self.mechanics.break_ms
+                        })
+                    .exp());
+            // Equalize saturation locally, advecting the donor concentration.
+            for j in 0..3 {
+                let (x, y) = (&mut a[j], &mut b[j]);
+                let ds = x.water / x.cap - y.water / y.cap;
+                let (from, to) = if ds > 0. { (x, y) } else { (y, x) };
+                let dv = (ds.abs()
+                    * from.cap.min(to.cap)
+                    * 0.5
+                    * *bridge
+                    * (1. - (-dt / self.mechanics.exchange_ms).exp()))
+                .min(from.water)
+                .min((to.cap - to.water).max(0.));
+                let dm = dv * from.ink / from.water.max(1e-14);
+                from.water -= dv;
+                from.ink -= dm;
+                to.water += dv;
+                to.ink += dm;
+            }
+        }
+        for (i, x) in self.centers.iter_mut().enumerate() {
+            *x = i as f64
+                + 0.5
+                + self.mechanics.pull.clamp(0., 0.49) * (self.bridges[i + 1] - self.bridges[i]);
         }
     }
     fn draw(&mut self, b: usize, j: usize, demand: f64) -> (f64, f64) {
@@ -217,7 +392,9 @@ impl Brush {
         let v = a
             .water
             .min(demand * (a.water / a.cap).clamp(0., 1.2).sqrt());
-        let m = a.ink.min(v * a.ink / a.water.max(1e-9) * 0.977);
+        let m = a
+            .ink
+            .min(v * a.ink / a.water.max(1e-9) * self.mechanics.pigment_release);
         a.water -= v;
         a.ink -= m;
         (v, m)
@@ -249,6 +426,9 @@ struct Cell {
     c: f32,
     bound: f32,
     developed: f32,
+    // Fraction of local wetting time accumulated since this cell became wet.
+    // Pressure primes it at contact. It resets only after the cell dries.
+    hydration: f32,
     flow: [f32; 2],
     dw: f32,
     dc: f32,
@@ -376,6 +556,21 @@ impl Sheet {
     pub fn totals(&self) -> [f64; 2] {
         self.cells.iter().fold([self.evaporated, 0.], |[w, m], a| {
             [w + a.w as f64, m + a.c as f64 + a.bound as f64]
+        })
+    }
+    /// Tip center in strand pitches, right-hand bridge strength, tip water
+    /// saturation, tip pigment concentration and total strand water/pigment.
+    pub fn strand_profile(&self) -> impl Iterator<Item = [f64; 6]> + '_ {
+        self.brush.rows.iter().enumerate().map(|(i, row)| {
+            let tip = row[0];
+            [
+                self.brush.centers[i],
+                self.brush.bridges[i + 1],
+                tip.water / tip.cap,
+                tip.ink / tip.water.max(1e-14),
+                row.iter().map(|a| a.water).sum(),
+                row.iter().map(|a| a.ink).sum(),
+            ]
         })
     }
     pub fn profile(&self) -> [f64; 8] {
@@ -512,8 +707,20 @@ impl Sheet {
             if a.w <= 1e-6 || s.wetting == 0. {
                 a.developed = mass
             } else {
-                a.developed += (mass - a.developed)
-                    * (1. - (-15. / (s.wetting as f32 * (0.7 + 0.6 * a.grain))).exp())
+                // Prewetting precedes rapid film development. As the visible
+                // fraction grows, only slow absorption remains. This affects
+                // optical depth, never the water or pigment transport budget.
+                let tau = s.wetting as f32 * (0.7 + 0.6 * a.grain);
+                let rate = if s.strands {
+                    let film = ((a.w - 0.24) / 0.5).clamp(0., 1.);
+                    let fresh = (1. - a.developed / mass.max(1e-6)).clamp(0., 1.);
+                    a.hydration = (a.hydration + 15. / tau).min(1.);
+                    let open = ((a.hydration - 0.31) / 0.015).clamp(0., 1.);
+                    0.34 * (0.15 + 0.85 * open) + 38.5 * film * fresh.powi(4) * open
+                } else {
+                    1.
+                };
+                a.developed += (mass - a.developed) * (1. - (-15. * rate / tau).exp())
             }
             p.observe(x, y, self.clock, a.depth(a.developed, s.coating));
             if a.w <= 1e-6 {
@@ -521,6 +728,7 @@ impl Sheet {
                 a.w = 0.;
                 a.bound = mass;
                 a.c = 0.;
+                a.hydration = 0.;
                 a.listed = false;
                 a.flow = [0.; 2];
             } else {
@@ -549,8 +757,23 @@ impl Sheet {
         let s = self.settings;
         if down || self.last.is_none() {
             self.stroke += 1;
-            self.brush
-                .advance((b.time - self.time).max(0.), 0., [0.; 2], true, s);
+            for rod in &mut self.brush.rods {
+                rod.initialized = false;
+                rod.gap = 1.;
+            }
+            self.brush.advance(
+                (b.time
+                    - if s.strands {
+                        self.last.map_or(self.time, |a| a.time)
+                    } else {
+                        self.time
+                    })
+                .max(0.),
+                0.,
+                [0.; 2],
+                true,
+                s,
+            );
             self.last = Some(b);
         }
         let a = self.last.unwrap();
@@ -559,10 +782,18 @@ impl Sheet {
         let n = (dx.hypot(dy) / 1.9).ceil().max(1.) as usize;
         let dt = (b.time - a.time).max(0.);
         let vel = [dx / dt.max(1.), dy / dt.max(1.)];
-        let (sn, cs) = b.angle.sin_cos();
+        let turn = (b.angle - a.angle + PI).rem_euclid(2. * PI) - PI;
+        // The texture is the legacy stamp. In strand mode the actual
+        // geometry supplies coverage; an empty tool still cannot deposit.
+        let has_tip = !s.strands || tip.iter().any(|&a| a > 0.);
         for h in 1..=n {
             let t = h as f64 / n as f64;
             self.advance(a.time + dt * t - self.time, p);
+            let (sn, cs) = if s.strands {
+                (a.angle + turn * t).sin_cos()
+            } else {
+                b.angle.sin_cos()
+            };
             let pressure = a.pressure + (b.pressure - a.pressure) * t;
             self.brush.advance(dt / n as f64, pressure, vel, false, s);
             let (ratio, transfer) = s.contact(pressure);
@@ -572,90 +803,237 @@ impl Sheet {
             let y = a.y + dy * t + bend * sn;
             // Spread across the shaft follows the tuft, including its relaxation.
             let aspect = b.aspect * (1. + s.fan.clamp(-0.5, 0.6) * self.brush.splay);
-            let extent = r * aspect.max(1.);
-            for yy in (y - extent) as usize..=((y + extent) as usize).min(self.height - 1) {
-                for xx in (x - extent) as usize..=((x + extent) as usize).min(self.width - 1) {
-                    let rx = (xx as f64 + 0.5 - x) / r;
-                    let ry = (yy as f64 + 0.5 - y) / r;
-                    let u = rx * cs + ry * sn;
-                    let v = (ry * cs - rx * sn) / aspect;
-                    if u * u + v * v >= 1. {
-                        continue;
+            let dwell = if s.strands {
+                let speed = self.brush.velocity[0].hypot(self.brush.velocity[1]);
+                1. - (-r / (s.bristles.dwell_ms * speed.max(0.01))).exp()
+            } else {
+                0.
+            };
+            if s.strands {
+                if b.flow > 0. && has_tip {
+                    self.trace_filaments(
+                        Pose {
+                            v: vel,
+                            // Fraction of a full pressure release over 40 ms.
+                            unloading: ((a.pressure - b.pressure) * 40. / dt.max(1.))
+                                .clamp(0., 1.)
+                                .powi(2),
+                            x,
+                            y,
+                            r,
+                            aspect,
+                            sn,
+                            cs,
+                            pressure,
+                            dt: dt / n as f64,
+                            flow: b.flow,
+                            dwell,
+                            transfer,
+                        },
+                        p,
+                    );
+                } else {
+                    for rod in &mut self.brush.rods {
+                        rod.initialized = false;
                     }
-                    let tx = (47.5 + 48. * u).clamp(0., 94.999);
-                    let ty = (47.5 + 48. * v).clamp(0., 94.999);
-                    let k = ty as usize * 96 + tx as usize;
-                    let fx = tx.fract();
-                    let fy = ty.fract();
-                    let line = |k: usize| (1. - fx) * tip[k] as f64 + fx * tip[k + 1] as f64;
-                    let mask = ((1. - fy) * line(k) + fy * line(k + 96)) * b.flow;
-                    if mask <= 0. {
-                        continue;
+                }
+                continue;
+            }
+            // Stable outer tuft coordinates in the shaft frame. Index zero is the belly.
+            // A paper peak can engage an otherwise raised tip (Strassmann, sec. 4.4).
+            let opening = self.brush.splay.clamp(0., 1.);
+            for (du, side, reach, width, threshold) in [
+                (0., 0., 0., 0., 0.),
+                (-0.19, -1., 0.19, 0.036, 0.755),
+                (0.12, 1., 0.16, 0.041, 0.735),
+                (0.08, -1., 0.31, 0.025, 0.845),
+                (-0.24, 1., 0.29, 0.028, 0.825),
+            ] {
+                let fine = side != 0.;
+                if fine && (!s.split_tufts || tip[48 * 96 + 48] <= 0.) {
+                    break;
+                }
+                let dv = aspect * side * (0.89 + opening * reach);
+                let x = x + r * (du * cs - dv * sn);
+                let y = y + r * (du * sn + dv * cs);
+
+                let extent = if fine {
+                    (r * width * self.brush.mechanics.outer_width).min(2.4)
+                } else {
+                    r * aspect.max(1.)
+                };
+                for yy in (y - extent) as usize..=((y + extent) as usize).min(self.height - 1) {
+                    for xx in (x - extent) as usize..=((x + extent) as usize).min(self.width - 1) {
+                        let rx = (xx as f64 + 0.5 - x) / r;
+                        let ry = (yy as f64 + 0.5 - y) / r;
+                        let u = rx * cs + ry * sn;
+                        let v = (ry * cs - rx * sn) / aspect;
+                        let mask = if fine {
+                            let d2 = (rx * rx + ry * ry) * (r / extent).powi(2);
+                            if d2 >= 1. {
+                                continue;
+                            }
+                            let contact = p.relief(xx, yy) as f64 + 0.18 * pressure - threshold;
+                            (1. - d2)
+                                * (contact * 8.).clamp(0., 1.)
+                                * self.brush.mechanics.outer_flow
+                        } else {
+                            if u * u + v * v >= 1. {
+                                continue;
+                            }
+                            let tx = (47.5 + 48. * u).clamp(0., 94.999);
+                            let ty = (47.5 + 48. * v).clamp(0., 94.999);
+                            let k = ty as usize * 96 + tx as usize;
+                            let fx = tx.fract();
+                            let fy = ty.fract();
+                            let line =
+                                |k: usize| (1. - fx) * tip[k] as f64 + fx * tip[k + 1] as f64;
+                            (1. - fy) * line(k) + fy * line(k + 96)
+                        };
+                        let mask = mask * b.flow;
+                        let (u, v) = if fine { (du, side) } else { (u, v) };
+                        if mask <= 0. || (s.split_tufts && !fine && mask < 0.045 * b.flow) {
+                            continue;
+                        }
+                        let hair = (((v + 1.) * 4.) as usize).min(7);
+                        let level = (((u + 1.) * 0.5 * (1. + s.contact_depth * self.brush.splay))
+                            as usize)
+                            .min(9);
+                        self.deposit(
+                            Contact {
+                                xx,
+                                yy,
+                                rx,
+                                ry,
+                                u,
+                                v,
+                                mask,
+                                pressure,
+                                dwell,
+                                transfer,
+                                hair,
+                                level,
+                                height: 0.,
+                                coupling: 1.,
+                            },
+                            p,
+                        );
                     }
-                    let i = self.open(xx, yy, p);
-                    let c = &mut self.cells[i];
-                    if c.stroke != self.stroke {
-                        c.stroke = self.stroke;
-                        c.coverage = 0.;
-                    }
-                    let da = mask * (1. - c.coverage as f64);
-                    c.coverage += da as f32;
-                    if da < 1e-7 {
-                        continue;
-                    }
-                    let brush = &mut self.brush;
-                    let bundle = (((v + 1.) * 4.) as usize).min(7);
-                    let level =
-                        (((u + 1.) * 0.5 * (1. + s.contact_depth * brush.splay)) as usize).min(9);
-                    let squeeze = (1.
-                        + 0.7 * (pressure - brush.splay)
-                        + brush.lag[0] * rx
-                        + brush.lag[1] * ry)
-                        .clamp(0.48, 1.48);
-                    let wet = (c.w as f64 / 0.76).min(1.);
-                    let demand = da
-                        * (0.97 + 0.20 * (c.grain as f64 - 0.5))
-                        * squeeze
-                        * (1. - 0.528 * wet)
-                        * s.load
-                        * transfer;
-                    let (water, ink) = brush.draw(bundle, level, demand);
-                    if water <= 0. {
-                        continue;
-                    }
-                    self.deposited[0] += water;
-                    self.deposited[1] += ink;
-                    let bound = ((0.13 + 0.27 * c.grain as f64)
-                        * (1. - 0.75 * (c.w as f64).min(1.))
-                        * s.uptake
-                        + s.edge * (u * u + v * v))
-                        .clamp(0., 1.);
-                    let release = if !c.listed {
-                        0.6 * (1. - (-1.6 * water).exp()).min(0.42)
-                    } else {
-                        0.378 * da * wet
-                    };
-                    let lifted = c.bound * release as f32;
-                    c.bound -= lifted;
-                    c.c += lifted;
-                    c.w += water as f32;
-                    c.c += ((1. - bound) * ink) as f32;
-                    c.bound += (bound * ink) as f32;
-                    // Momentum is water mass times displacement per step. Saturate fast flicks.
-                    let [vx, vy] = brush.velocity;
-                    for (d, value) in [vx, vy].into_iter().enumerate() {
-                        c.flow[d] +=
-                            (water * s.momentum * value / (1. + vx.abs() + vy.abs())) as f32;
-                    }
-                    if s.wetting == 0. {
-                        c.developed = c.bound + c.c;
-                        p.observe(xx, yy, self.time, c.depth(c.developed, s.coating));
-                    }
-                    self.touch(i, xx, yy);
                 }
             }
         }
         self.last = Some(b);
+    }
+    fn deposit(&mut self, hit: Contact, p: &mut impl Paper) {
+        let Contact {
+            xx,
+            yy,
+            rx,
+            ry,
+            u,
+            v,
+            mask,
+            pressure,
+            dwell,
+            transfer,
+            hair,
+            level,
+            height,
+            coupling,
+        } = hit;
+        let s = self.settings;
+        let i = self.open(xx, yy, p);
+        let c = &mut self.cells[i];
+        let mask = if s.strands {
+            // A recessed fibre must press further to touch a valley.
+            // The liquid bridge releases over a thin band of paper relief.
+            let support = (0.5 + 3.0 * (1.65 * (c.grain as f64 - 0.5) - height)).clamp(0., 1.);
+            if support <= 0. {
+                return;
+            }
+            mask * support
+        } else {
+            mask
+        };
+        if c.stroke != self.stroke {
+            c.stroke = self.stroke;
+            c.coverage = 0.;
+        }
+        let coverage = mask * (1. - c.coverage as f64);
+        if !s.strands {
+            c.coverage += coverage as f32;
+        }
+        // Finite contact on low paper relief. Overlapping dabs share
+        // coverage so a missed fraction cannot accumulate to full ink.
+        let contact = ((c.grain as f64 + 0.07 * pressure - 0.10) * 7.).clamp(0.15, 1.);
+        let da = if s.split_tufts || s.strands {
+            coverage * contact
+        } else {
+            coverage
+        };
+        if da < 1e-7 {
+            return;
+        }
+        let brush = &mut self.brush;
+        let squeeze = (1. + 0.7 * (pressure - brush.splay) + brush.lag[0] * rx + brush.lag[1] * ry)
+            .clamp(0.48, 1.48);
+        let wet = (c.w as f64 / 0.76).min(1.);
+        let contact_load = if s.strands {
+            let compression = (0.65 * pressure + 0.35 * brush.splay).clamp(0., 1.);
+            coupling
+                * (s.bristles.base_transfer
+                    + s.bristles.pressure_transfer * (compression / 0.62).min(1.)
+                    + s.bristles.dwell_transfer * dwell)
+        } else {
+            1.
+        };
+        let demand = da
+            * contact_load
+            * (0.97 + 0.20 * (c.grain as f64 - 0.5))
+            * squeeze
+            * (1. - 0.528 * wet)
+            * s.load
+            * transfer;
+        let (water, ink) = brush.draw(hair, level, demand);
+        if water <= 0. {
+            return;
+        }
+        // An exhausted hair must not block a loaded neighbour.
+        if s.strands {
+            c.coverage += coverage as f32;
+        }
+        self.deposited[0] += water;
+        self.deposited[1] += ink;
+        let bound =
+            ((0.13 + 0.27 * c.grain as f64) * (1. - 0.75 * (c.w as f64).min(1.)) * s.uptake
+                + s.edge * (u * u + v * v))
+                .clamp(0., 1.);
+        let release = if !c.listed {
+            0.6 * (1. - (-1.6 * water).exp()).min(0.42)
+        } else {
+            0.378 * da * wet
+        };
+        let lifted = c.bound * release as f32;
+        c.bound -= lifted;
+        c.c += lifted;
+        if s.strands {
+            c.hydration = c
+                .hydration
+                .max(((pressure as f32 - 0.2) * 1.6).clamp(0., 0.155));
+        }
+        c.w += water as f32;
+        c.c += ((1. - bound) * ink) as f32;
+        c.bound += (bound * ink) as f32;
+        // Momentum is water mass times displacement per step. Saturate fast flicks.
+        let [vx, vy] = brush.velocity;
+        for (d, value) in [vx, vy].into_iter().enumerate() {
+            c.flow[d] += (water * s.momentum * value / (1. + vx.abs() + vy.abs())) as f32;
+        }
+        if s.wetting == 0. {
+            c.developed = c.bound + c.c;
+            p.observe(xx, yy, self.time, c.depth(c.developed, s.coating));
+        }
+        self.touch(i, xx, yy);
     }
 }
 // Glossary: Sheet owns one layer. Reservoir is one bristle segment.
@@ -685,6 +1063,153 @@ mod contact_tests {
                     last = p * ratio;
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod strand_tests {
+    use super::*;
+    fn inventory(b: &Brush) -> [f64; 2] {
+        b.rows
+            .iter()
+            .flatten()
+            .fold([0.; 2], |[w, m], t| [w + t.water, m + t.ink])
+    }
+    fn settings() -> Settings {
+        Settings {
+            strands: true,
+            ..Settings::default()
+        }
+    }
+    #[test]
+    fn clumps_open_and_reform_without_crossing() {
+        let s = settings();
+        let mut b = Brush::new(s);
+        b.advance(150., 0., [0.; 2], true, s);
+        let wet = b.bridges.iter().sum::<f64>();
+        assert!(wet > 0.);
+        b.advance(200., 1., [1., 0.], false, s);
+        assert!(b.bridges.iter().sum::<f64>() < wet);
+        assert!(b.centers.windows(2).all(|x| x[0] < x[1]));
+        b.advance(400., 0., [0.; 2], true, s);
+        assert!(b.bridges.iter().sum::<f64>() > wet * 0.95);
+    }
+    #[test]
+    fn strand_load_is_local_then_replenished_and_conserved() {
+        let s = settings();
+        let mut b = Brush::new(s);
+        let start = inventory(&b);
+        let other = b.rows[9][0];
+        let (water, pigment) = b.draw(8, 0, 1e6);
+        assert_eq!(b.rows[8][0].water, 0.);
+        assert_eq!(other.water, b.rows[9][0].water);
+        assert_eq!(other.ink, b.rows[9][0].ink);
+        b.advance(250., 0., [0.; 2], true, s);
+        assert!(b.rows[8][0].water > 0.);
+        let end = inventory(&b);
+        assert!((end[0] + water - start[0] - b.feed).abs() < 1e-6);
+        assert!((end[1] + pigment - start[1] - b.pigment_feed).abs() < 1e-6);
+        assert!(
+            b.rows
+                .iter()
+                .flatten()
+                .all(|r| r.water >= 0. && r.ink >= 0.)
+        );
+    }
+    #[test]
+    fn bridge_transfers_only_between_connected_hairs() {
+        let mut b = Brush::new(settings());
+        b.draw(10, 0, b.rows[10][0].cap * 0.2);
+        b.bridges[10] = 1.;
+        let before = b.rows[9][0];
+        b.clump(1.);
+        assert!(b.rows[9][0].water < before.water && b.rows[9][0].ink < before.ink);
+        assert_eq!(b.rows[0][0].water, b.rows[0][0].cap);
+    }
+}
+
+#[cfg(test)]
+mod wet_front_tests {
+    use super::*;
+
+    struct Flat;
+    impl Paper for Flat {
+        fn relief(&self, _: usize, _: usize) -> f32 {
+            0.5
+        }
+        fn factors(&self, _: usize, _: usize) -> [f32; 3] {
+            [1.; 3]
+        }
+    }
+    fn swatch(pressure: f64, wetting: f64) -> Sheet {
+        let mut sheet = Sheet::new(
+            24,
+            24,
+            Settings {
+                strands: true,
+                wetting,
+                diffusion: 0.,
+                momentum: 0.,
+                ..Settings::default()
+            },
+        );
+        sheet.push(
+            Sample {
+                x: 12.5,
+                y: 12.5,
+                radius: 5.,
+                aspect: 1.,
+                angle: 0.,
+                pressure,
+                flow: 1.,
+                time: 0.,
+            },
+            true,
+            &mut Flat,
+            &[1.; 9216],
+        );
+        sheet
+    }
+    #[test]
+    fn pressure_primes_the_visible_front() {
+        let early = |pressure| {
+            let mut sheet = swatch(pressure, 340.);
+            sheet.advance(75., &mut Flat);
+            sheet.pixel(12, 12, false).1 / sheet.pixel(12, 12, true).1
+        };
+        assert!(early(0.8) > early(0.1));
+    }
+    #[test]
+    fn development_preserves_load_and_resets_on_drying() {
+        let mut slow = swatch(0.6, 340.);
+        let mut instant = swatch(0.6, 0.);
+        assert_eq!(instant.deposited, slow.deposited);
+        for dt in [15., 90., 450., 30000.] {
+            for sheet in [&mut slow, &mut instant] {
+                sheet.advance(dt, &mut Flat);
+            }
+            assert_eq!(slow.totals(), instant.totals());
+            assert_eq!(slow.pixel(12, 12, true), instant.pixel(12, 12, true));
+        }
+        assert!(slow.dry());
+        assert_eq!(slow.cells[slow.index(12, 12)].hydration, 0.);
+        assert_eq!(slow.pixel(12, 12, false), slow.pixel(12, 12, true));
+    }
+}
+
+#[cfg(test)]
+mod strand_count_tests {
+    use super::*;
+    #[test]
+    fn count_bounds_and_contacts() {
+        for count in [0, 1, 2, 3, 64, 512, 513, usize::MAX] {
+            let mut s = Settings::default();
+            s.strands = true;
+            s.bristles.count = count;
+            let b = Brush::new(s);
+            assert_eq!(b.rows.len(), count.clamp(1, 512));
+            assert_eq!(b.rods.len(), b.rows.len());
         }
     }
 }
