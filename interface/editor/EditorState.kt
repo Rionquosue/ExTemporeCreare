@@ -26,7 +26,9 @@ import com.extemporecreare.app.components.tools.EngineAnswer
 import com.extemporecreare.app.components.tools.ToolPointer
 import com.extemporecreare.app.components.tools.ToolResult
 import com.extemporecreare.app.components.tools.ToolSettingsStore
+import com.extemporecreare.app.components.tools.RasterStrokeTool
 import com.extemporecreare.app.tools.brush.BrushTool
+import com.extemporecreare.app.tools.inkbrush.InkBrushTool
 import com.extemporecreare.app.tools.crop.CropTool
 import com.extemporecreare.app.tools.eraser.EraserTool
 import com.extemporecreare.app.tools.export.ExportSliceWriter
@@ -86,7 +88,7 @@ class EditorState(private val context: Context) {
 
     /** The dial's tools, in dial order (`uistandards.md` §6.1, with Marker and Pencil added). */
     val tools: List<CanvasTool> = listOf(
-        BrushTool(store), MarkerTool(store), PencilTool(store), PenTool(store), EraserTool(store), FillTool(store),
+        BrushTool(store), InkBrushTool(store), MarkerTool(store), PencilTool(store), PenTool(store), EraserTool(store), FillTool(store),
         SelectionTool(store), ShapesTool(store), MoveTool(store), CropTool(store), ExportTool(store),
     )
 
@@ -332,17 +334,17 @@ class EditorState(private val context: Context) {
 
     /**
      * Time passes for the active tool at [now] (ms of uptime; the canvas asks every frame while the
-     * Brush's wet ink moves): a stroke that has dried is kept.
+     * Ink Brush's wet ink moves): a stroke that has dried is kept.
      */
     fun tickTools(now: Long) {
-        val kept = (activeTool as? BrushTool)?.tick(engine, now) ?: return
+        val kept = (activeTool as? RasterStrokeTool<*>)?.tick(engine, now) ?: return
         show(kept)
         revision++
     }
 
-    /** Keep a Brush stroke still drying before something else changes the document. */
+    /** Keep an ink stroke still drying before something else changes the document. */
     private fun settleTools() {
-        (activeTool as? BrushTool)?.settle(engine)?.let {
+        (activeTool as? RasterStrokeTool<*>)?.settle(engine)?.let {
             show(it)
             revision++
         }
@@ -545,4 +547,4 @@ class EditorState(private val context: Context) {
 // - touched(): the document changed outside the tools.
 // - show(r), show(error): show an error.
 // - THUMBNAIL_PX, thumbnails, thumbnail(id): Layers panel thumbnails, 112 px, made once per revision.
-// - tickTools(now): time passes for the active tool (the Brush's wet ink), keeping a dried stroke. settleTools(): keep a drying stroke before undo, redo or save.
+// - tickTools(now): time passes for the active tool (the Ink Brush's wet ink), keeping a dried stroke. settleTools(): keep a drying stroke before undo, redo or save.

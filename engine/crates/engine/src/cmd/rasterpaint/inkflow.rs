@@ -232,7 +232,7 @@ impl InkSim {
         let (gw, gh) = (i64::from(w).div_euclid(i64::from(b)) + 1, i64::from(h).div_euclid(i64::from(b)) + 1);
         InkSim {
             sheet: p.stock.sheet(p.seed),
-            fibres: grain::Grain::new(p.stock, xf),
+            fibres: grain::Grain::new(p.stock, p.seed, xf),
             p,
             k,
             b,

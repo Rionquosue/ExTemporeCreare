@@ -53,7 +53,7 @@ impl Wet {
     ) -> Option<Self> {
         let _t = etc_ink::profile::time(etc_ink::profile::Section::WetBegin);
         let ink = b.ink.as_ref()?;
-        if b.tip != Tip::Bristle || b.taper_out > 0. || b.dryness > 0. {
+        if b.tip != Tip::Bristle || (b.taper_out > 0. && b.bristle_count.is_none()) || b.dryness > 0. {
             return None;
         }
         let (scale, gain) = b.grain.unwrap_or((1., 0.));
@@ -61,6 +61,7 @@ impl Wet {
         settings.bristles.count = b.bristle_count.unwrap_or(settings.bristles.count);
         settings.bristles.length = b.bristle_length;
         settings.bristles.stiffness = b.bristle_stiffness;
+        settings.bristles.spacing = b.bristle_spacing;
         settings.strands = b.bristle_count.is_some() || std::env::var("ETC_INK_STRANDS").as_deref() == Ok("1");
         settings.split_tufts = std::env::var("ETC_SPLIT_TUFTS").as_deref() == Ok("1");
         settings.load = ink.load / 0.6;
@@ -78,9 +79,23 @@ impl Wet {
         // Ink fills the fibre valleys, so no white specks show through a loaded stroke.
         settings.coating = 1.;
         if settings.strands {
-            // Solid ink to a hard edge, no pale rim.
-            settings.gradient = 0.;
-            settings.pinning = 0.8;
+            // At full hardness solid ink to a hard edge, no pale rim. A softer brush lets the edge
+            // run, and so does paper that carries ink farther than Fine Xuan (less sized).
+            let soft = 1. - b.hardness;
+            let bleed = ((ink.spread - PaperStock::Xuan.ink().spread / 100.) / 0.7).clamp(0., 1.);
+            settings.gradient *= soft;
+            let sized = 1. - (ink.spread / PaperStock::Xuan.ink().spread * 100.).min(1.);
+            settings.pinning = (0.8 + 0.2 * sized) * (1. - bleed) * b.hardness;
+            settings.diffusion *= 1. + 2. * soft;
+            // Carbon held as it travels fades the running edge out.
+            settings.fixing *= 1. + 0.4 * soft;
+            // Feathering past Fine Xuan's holds dry fibres back; far past it, the front runs along the
+            // sheet's fibres.
+            let frayed = ink.feathering.min(0.55);
+            settings.wick = 24. * frayed * 4f64.powf((PaperStock::Xuan.ink().feathering / 100. - frayed).min(0.) / 0.3);
+            settings.runs = ((ink.feathering - 0.55) / 0.35).max(0.);
+            // Sized paper keeps ink on its tooth: a dry hair misses the hollows, most on coarse grain.
+            settings.bristles.tooth = 3. * sized * (ink.granulation - 0.25).max(0.);
         }
         if let Some(w) = prior.filter(|w| {
             w.layer == layer
@@ -103,7 +118,7 @@ impl Wet {
                 stock: ink.stock,
                 seed: ink.seed,
                 sheet: ink.stock.sheet(ink.seed),
-                grain: Grain::new(ink.stock, xf),
+                grain: Grain::new(ink.stock, ink.seed, xf),
                 xf,
                 scale,
             },
@@ -172,74 +187,246 @@ impl Wet {
         }
     }
 }
+/// A pen sample as read: where (splotch pixels), its pressure, its time on the sheet's clock and
+/// the pen's tilt; the length, speed and direction of the stroke there.
+#[derive(Clone, Copy)]
+struct Read {
+    at: Point,
+    pressure: f64,
+    time: f64,
+    tilt: Option<(f64, f64)>,
+    along: f64,
+    speed: f64,
+    dir: f64,
+}
+
+/// A sample held until the stroke is past it: how far along it lies, its share of the width while
+/// the stroke tapers in, and the pen's lean on the hairs.
+pub(super) struct Held {
+    along: f64,
+    taper: f64,
+    lean: [f64; 2],
+    sample: etc_ink::Sample,
+}
+
+/// The stroke's first stretch, painted afresh from the sheet as it was as the pen's speed and
+/// direction become known.
+#[derive(Default)]
+pub(super) struct Opening {
+    /// The sheet as the pen came down.
+    from: Option<Sheet>,
+    reads: Vec<Read>,
+    /// The number of samples to repaint it at next.
+    next: usize,
+}
+impl Opening {
+    /// The samples with their speed smoothed both ways and their direction from the path about them,
+    /// `near` pixels to each side.
+    fn resolved(&self, near: f64) -> Vec<Read> {
+        let mut out = self.reads.clone();
+        for i in (1..out.len()).rev() {
+            out[i - 1].speed = out[i].speed * 0.7 + out[i - 1].speed * 0.3;
+        }
+        for (i, read) in out.iter_mut().enumerate() {
+            let far = |r: &&Read| r.at.distance(self.reads[i].at) >= near;
+            let a = self.reads[..i].iter().rev().find(far).unwrap_or(&self.reads[0]);
+            let b = self.reads[i..].iter().find(far).unwrap_or(&self.reads[self.reads.len() - 1]);
+            let d = b.at - a.at;
+            if d.hypot() > 1e-6 {
+                read.dir = d.y.atan2(d.x);
+            }
+        }
+        out
+    }
+}
+
+/// A strand brush's taper at `t` of its length (0..1): opens straight from the tip, joins the body smoothly.
+fn pointed(t: f64) -> f64 {
+    let t = t.clamp(0., 1.);
+    t * (2. - t)
+}
+
+/// The shortest and longest an opening lasts, milliseconds.
+const OPENING_MS: (f64, f64) = (60., 500.);
+/// How far a strand brush opens before its taper setting counts, in brush sizes: its tuft reaches behind the pen.
+const OPENING_WIDTHS: f64 = 0.8;
+
 impl Stroke {
     pub(super) fn add_wet(&mut self, pts: &[Sample]) -> Option<[u32; 4]> {
         let _t = etc_ink::profile::time(etc_ink::profile::Section::WetAdd);
+        let before = self.wet.as_ref()?.rect();
         let xf = self.xf.inverse();
-        let b = &self.brush;
         for s in pts {
             let raw = xf * s.at;
-            let at = self
-                .smooth
-                .map_or(raw, |prev| prev.lerp(raw, 1. - b.streamline * 0.9));
+            let at = self.smooth.map_or(raw, |prev| prev.lerp(raw, 1. - self.brush.streamline * 0.9));
+            let dt = match (s.time, self.sim_time) {
+                (Some(t), Some(a)) if t > a => t - a,
+                _ => DEFAULT_SAMPLE_MS,
+            };
+            // The first sample starts no earlier than the sheet; the others keep the hand's own timing.
+            let start = self.wet.as_ref()?.sheet.time;
+            let time = self.wet_time.map_or(s.time.unwrap_or(start).max(start), |t| t + dt);
             if let Some(prev) = self.smooth {
-                let dt = match (s.time, self.sim_time) {
-                    (Some(t), Some(a)) if t > a => t - a,
-                    _ => DEFAULT_SAMPLE_MS,
-                };
                 let delta = at - prev;
                 let step = delta.hypot() / self.size_scale;
                 self.along += step;
-                self.speed = self.speed * 0.7 + step / dt * 0.3;
+                // The first speed read is taken as it is, later ones smoothed.
+                self.speed = if self.speed == 0. { step / dt } else { self.speed * 0.7 + step / dt * 0.3 };
                 if step > 0. {
                     self.dir = delta.y.atan2(delta.x);
                 }
             }
             self.smooth = Some(at);
             self.sim_time = s.time;
+            self.wet_time = Some(time);
             self.tilt = s.tilt.or(self.tilt);
-            let angle = b.angle
-                + match (b.angle_from, self.tilt) {
-                    // Hairs trail the hand; a stamped tip lies along it.
-                    (AngleFrom::Direction, _) if b.bristle_count.is_some() => self.dir + std::f64::consts::FRAC_PI_2,
-                    (AngleFrom::Direction, _) => self.dir,
-                    (AngleFrom::Tilt, Some((x, y))) if x.hypot(y) > 0.5 => y.atan2(x),
-                    _ => 0.,
-                };
-            let mut radius = self.radius(s.pressure) * (1. - b.speed_size * self.speed01());
-            if b.taper_in > 0. {
-                radius *= ease(self.along / b.taper_in).max(TAPER_MIN)
+            let read = Read { at, pressure: s.pressure, time, tilt: self.tilt, along: self.along, speed: self.speed, dir: self.dir };
+            if let (Some(o), Some(wet)) = (&mut self.opening, &mut self.wet)
+                && o.from.is_none()
+            {
+                // The time since the last stroke passes once, not at each repaint.
+                wet.sheet.advance(time - wet.sheet.time, &mut wet.paper);
+                o.from = Some(wet.sheet.clone());
             }
-            let flow = b.flow
-                * (1. - b.pressure_flow * (1. - s.pressure))
-                * (1. - b.speed_flow * self.speed01())
-                * (1. - b.pressure_opacity * (1. - s.pressure));
-            let wet = self.wet.as_mut()?;
-            let time = s
-                .time
-                .unwrap_or(wet.sheet.time + DEFAULT_SAMPLE_MS)
-                .max(wet.sheet.time);
-            wet.sheet.push(
-                etc_ink::Sample {
-                    x: at.x,
-                    y: at.y,
-                    pressure: s.pressure,
-                    time,
-                    angle,
-                    radius,
-                    flow,
-                    aspect: b.roundness,
-                },
-                wet.down,
-                &mut wet.paper,
-                inkmaps::bristle_tip(),
-            );
-            wet.down = false;
+            self.hold(read);
+            let length = self.taper_in().max(self.brush.size / 4.);
+            if let Some(o) = &mut self.opening {
+                o.reads.push(read);
+                o.next = o.next.max(3);
+                let ms = time - o.reads[0].time;
+                if (self.along >= length && ms >= OPENING_MS.0) || ms >= OPENING_MS.1 {
+                    self.reopen(true);
+                }
+            }
         }
-        self.wet.as_ref()?.rect()
+        if self.opening.as_ref().is_some_and(|o| o.reads.len() >= o.next) {
+            self.reopen(false);
+        }
+        // No samples: the pen is up, and the stretch held back tapers to the stroke's end.
+        self.lay_tail(pts.is_empty());
+        // Pixels only the last painting of the opening covered are cleared.
+        let end = |[x, y, w, h]: [u32; 4]| [x, y, x + w, y + h];
+        union(before.map(end), self.wet.as_ref()?.rect().map(end)).map(|[x, y, r, b]| [x, y, r - x, b - y])
+    }
+
+    /// How far the strand brush tapers in: the setting, past the length its tuft needs to open to
+    /// a point, not a bulb.
+    fn taper_in(&self) -> f64 {
+        let b = &self.brush;
+        if b.taper_in <= 0. || b.bristle_count.is_none() { b.taper_in } else { b.taper_in + b.size * OPENING_WIDTHS * b.bristle_length.min(1.) }
+    }
+
+    /// Queue `read` for the sheet with the brush's size, flow and hair direction there.
+    fn hold(&mut self, read: Read) {
+        let b = &self.brush;
+        let strands = b.bristle_count.is_some();
+        let fast = (read.speed / FAST_SPEED).clamp(0., 1.);
+        let angle = b.angle
+            + match (b.angle_from, read.tilt) {
+                // Hairs trail the hand; a stamped tip lies along it.
+                (AngleFrom::Direction, _) if strands => read.dir + std::f64::consts::FRAC_PI_2,
+                (AngleFrom::Direction, _) => read.dir,
+                (AngleFrom::Tilt, Some((x, y))) if x.hypot(y) > 0.5 => y.atan2(x),
+                _ => 0.,
+            };
+        // Hairs set down by a leaning pen carry on its handle's line, away from the side it leans to.
+        let lean = match (b.angle_from, read.tilt) {
+            (AngleFrom::Direction, Some((x, y))) if strands && x.hypot(y) > 0. => {
+                let tilt = x.hypot(y);
+                [x, y].map(|v| -v / tilt * tilt.min(90.).to_radians().sin())
+            }
+            _ => [0.; 2],
+        };
+        let mut radius = self.radius(read.pressure) * (1. - b.speed_size * fast);
+        let mut taper = 1.;
+        if strands && b.taper_in > 0. {
+            // A tap that never travels still leaves its dot.
+            taper = pointed(read.along / self.taper_in()).max(if self.along < 1. { TAPER_MIN } else { 0. });
+        } else if b.taper_in > 0. {
+            radius *= ease(read.along / b.taper_in).max(TAPER_MIN);
+        }
+        let flow = b.flow
+            * (1. - b.pressure_flow * (1. - read.pressure))
+            * (1. - b.speed_flow * fast)
+            * (1. - b.pressure_opacity * (1. - read.pressure));
+        let sample = etc_ink::Sample { x: read.at.x, y: read.at.y, pressure: read.pressure, time: read.time, angle, radius, flow, aspect: b.roundness };
+        self.wet_tail.push_back(Held { along: read.along, taper, lean, sample });
+    }
+
+    /// Paint the opening afresh from the sheet before the stroke with what is known of it by now;
+    /// for good with `done`.
+    fn reopen(&mut self, done: bool) {
+        let (Some(mut o), Some(wet)) = (self.opening.take(), &mut self.wet) else { return };
+        let Some(from) = o.from.take() else { return };
+        let _t = etc_ink::profile::time(etc_ink::profile::Section::WetOpen);
+        let mut reads = o.resolved(4. * self.size_scale);
+        if let [tap] = reads[..] {
+            // Hairs meet the paper between two samples: a tap read once stays for one more.
+            reads.push(Read { time: tap.time + DEFAULT_SAMPLE_MS, ..tap });
+        }
+        let now = wet.sheet.time;
+        if done {
+            wet.sheet = from;
+        } else {
+            wet.sheet = from.clone();
+            o.from = Some(from);
+            o.next = o.reads.len() * 3;
+            self.opening = Some(o);
+        }
+        wet.down = true;
+        // Only the ink about the opening moves again; the rest of the layer skips that moment.
+        let near = self.brush.size * self.size_scale * 1.5;
+        let area = reads.iter().fold([f64::MAX, f64::MAX, 0., 0.], |a: [f64; 4], r| {
+            [a[0].min(r.at.x - near), a[1].min(r.at.y - near), a[2].max(r.at.x + near), a[3].max(r.at.y + near)]
+        });
+        let still = wet.sheet.still(area);
+        self.wet_tail.clear();
+        for read in reads {
+            self.hold(read);
+        }
+        self.lay_held(false);
+        // The ink moves on to where it had got to.
+        if let Some(wet) = &mut self.wet {
+            wet.sheet.advance(now - wet.sheet.time, &mut wet.paper);
+            wet.sheet.resume(still);
+        }
+    }
+
+    /// Paint the held samples: those farther back than the taper's length, or on release (`end`)
+    /// all of them, narrowing to the stroke's end.
+    pub(super) fn lay_tail(&mut self, end: bool) {
+        if end && self.opening.as_ref().is_some_and(|o| !o.reads.is_empty()) {
+            self.reopen(true);
+        }
+        self.lay_held(end);
+    }
+
+    fn lay_held(&mut self, end: bool) {
+        let Some(wet) = self.wet.as_mut() else { return };
+        let length = self.brush.taper_out;
+        while let Some(held) = self.wet_tail.front() {
+            let left = self.along - held.along;
+            if !end && left < length {
+                break;
+            }
+            let out = match left < length {
+                false => 1.,
+                true if self.brush.bristle_count.is_some() => pointed(left / length),
+                true => ease(left / length).max(TAPER_MIN),
+            };
+            wet.sheet.taper = held.taper * out;
+            wet.sheet.lean = held.lean;
+            wet.sheet.raised = 1. - held.taper;
+            wet.sheet.push(held.sample, wet.down, &mut wet.paper, inkmaps::bristle_tip());
+            wet.down = false;
+            self.wet_tail.pop_front();
+        }
     }
 }
 // GLOSSARY
-// Wet::begin maps the brush to etc_ink settings; coating hides bare pores; strands print to a hard edge (gradient, pinning). add_wet turns strands 90° from Direction so the hairs trail the hand.
-// Wet::begin, add_wet and tick are timed as wet.begin, wet.add and wet.step (etc_ink::profile).
+// Stroke::add_wet, hold, lay_tail, lay_held: the pen's samples to the sheet, the last taper_out of them held back until release. Held: a sample waiting, with its taper-in share and the pen's lean.
+// Opening (from, reads, next, resolved), Read, reopen, OPENING_MS: the stroke's first stretch, repainted from the sheet before it with speed smoothed both ways and direction from the path, last when it is past the taper in, a quarter of the brush and 60 ms (500 ms at most).
+// pointed: the strand brush's taper curve. taper_in, OPENING_WIDTHS: how far it tapers in, 0.8 brush sizes past the setting so its tuft opens to a point.
+// Wet::begin maps the brush to etc_ink settings; coating hides bare pores; strands print to a hard edge (gradient, pinning), softened by low hardness and by paper that bleeds; far-spreading paper frays along its fibres (wick, runs); sized paper breaks dry hairs up on its tooth. hold turns strands 90° from Direction so the hairs trail the hand, and gives the sheet the pen's lean.
+// Wet::begin, add_wet, reopen and tick are timed as wet.begin, wet.add, wet.open and wet.step (etc_ink::profile).
 // Wet retains a sheet and the pixels under its wash. Stock samples document-space fibres and the seed-resolved paper sheet (relief, emboss).

@@ -2,12 +2,13 @@
 //! paper, output options and the document's type options.
 
 use serde_json::{Map, Value, json};
+use vectorcraft_doc::paper::{CustomPaper, PaperInk, PaperStock};
 use vectorcraft_doc::setup::{DEFAULT_FLATTENER, GRID_COLOR_PRESETS, LANGUAGES, MAX_BLEED};
 use vectorcraft_doc::{Background, CharPosition, CharStyle, DocSetup, Document, ExportText, GridSize, NodeKind, Quotes, ScriptMetrics};
 
 use super::flatten::{FlattenOptions, FlattenerPreset};
 
-use super::{CommandSpec, Result, Session, bad, cmd, color_value, has_doc};
+use super::{CommandSpec, Result, Session, always, bad, cmd, color_value, has_doc};
 
 const C: &str = "document.setup";
 
@@ -17,9 +18,17 @@ pub fn specs() -> Vec<CommandSpec> {
         "Document Setup",
         [],
         None,
-        "{units?: \"Points\"|\"Inches\"|\"Millimeters\"|…, bleed?: pt (all sides)|[top, bottom, left, right]|{top?, bottom?, left?, right?} (0–72 pt), outlineImages?: bool (show images in Outline mode), highlightSubstitutedGlyphs?: bool (Highlight Substituted Fonts is a preference: prefs.set highlightSubstitutedFonts; a highlightSubstitutedFonts key is ignored and the reply carries a warning),gridSize?: \"small\"|\"medium\"|\"large\", gridColors?: \"Light\"|\"Medium\"|\"Dark\"|\"Red\"|\"Orange\"|\"Green\"|\"Blue\"|\"Purple\"|[colour, colour] (transparency grid; the first is also the paper colour; #rrggbbaa and #rgba are refused), simulatePaper?: bool, flattenerPreset?: \"High Resolution\"|\"Medium Resolution\"|\"Low Resolution\"|a saved preset (flattener.presets.list), discardWhiteOverprint?: bool, language?: \"English: USA\"|\"German\"|\"French\"|… (also picks its quotes), quotes?: {double?: \"“”\", single?: \"‘’\"} (beside a language: only if they differ from the current ones), typographersQuotes?: bool (typed straight quotes become the document's quotes), superscript?: {size?: %, position?: %}, subscript?: {size?: %, position?: %}, smallCapsSize?: %, exportText?: \"editable\"|\"appearance\" (SVG text as text or as outlines), paper?: blank|soft|xuan|gold|yunlong|cotton|fine|felt, backgroundContents?: \"transparent\"|\"white\" (white: raster exports are white behind the art), alignNewObjectsToPixelGrid?: bool (Align New Objects to Pixel Grid: paths and compound paths drawn from then on are pixel-aligned, as object.setPixelAligned; art already in the document, pasted, duplicated or placed keeps its own setting), …the keys of its own reply (it can be passed back; the values it only reports are ignored)} change the document setup in one undo step; no params → the current setup",
+        "{units?: \"Points\"|\"Inches\"|\"Millimeters\"|…, bleed?: pt (all sides)|[top, bottom, left, right]|{top?, bottom?, left?, right?} (0–72 pt), outlineImages?: bool (show images in Outline mode), highlightSubstitutedGlyphs?: bool (Highlight Substituted Fonts is a preference: prefs.set highlightSubstitutedFonts; a highlightSubstitutedFonts key is ignored and the reply carries a warning),gridSize?: \"small\"|\"medium\"|\"large\", gridColors?: \"Light\"|\"Medium\"|\"Dark\"|\"Red\"|\"Orange\"|\"Green\"|\"Blue\"|\"Purple\"|[colour, colour] (transparency grid; the first is also the paper colour; #rrggbbaa and #rgba are refused), simulatePaper?: bool, flattenerPreset?: \"High Resolution\"|\"Medium Resolution\"|\"Low Resolution\"|a saved preset (flattener.presets.list), discardWhiteOverprint?: bool, language?: \"English: USA\"|\"German\"|\"French\"|… (also picks its quotes), quotes?: {double?: \"“”\", single?: \"‘’\"} (beside a language: only if they differ from the current ones), typographersQuotes?: bool (typed straight quotes become the document's quotes), superscript?: {size?: %, position?: %}, subscript?: {size?: %, position?: %}, smallCapsSize?: %, exportText?: \"editable\"|\"appearance\" (SVG text as text or as outlines), paper?: blank|soft|xuan|gold|yunlong|cotton|fine|felt (a built-in paper type; drops customPaper unless that is given too), customPaper?: null|{name, absorbency?, spread?, feathering?, fixing?, granulation?, drying?: % (missing ones as the paper's own)} (a paper type of the user's own on `paper`'s sheet), backgroundContents?: \"transparent\"|\"white\" (white: raster exports are white behind the art), alignNewObjectsToPixelGrid?: bool (Align New Objects to Pixel Grid: paths and compound paths drawn from then on are pixel-aligned, as object.setPixelAligned; art already in the document, pasted, duplicated or placed keeps its own setting), …the keys of its own reply (it can be passed back; the values it only reports are ignored)} change the document setup in one undo step; no params → the current setup",
         has_doc,
         setup
+    ), cmd!(
+        query "document.paperTypes",
+        "Paper Types",
+        [],
+        None,
+        "{} how each built-in paper type takes ink, for a customPaper to start from → {soft: {absorbency, spread, feathering, fixing, granulation, drying: %}, …}",
+        always,
+        |_, _| Ok(PaperStock::ALL.iter().map(|s| Ok((serde_json::from_value(json!(s))?, serde_json::to_value(s.ink())?))).collect::<serde_json::Result<Map<String, Value>>>().map_err(|e| bad("document.paperTypes", e.to_string()))?.into())
     )]
 }
 
@@ -47,6 +56,7 @@ pub(crate) fn setup_json(d: &Document) -> Value {
         "exportText": s.export_text.id(),
         "backgroundContents": s.background.id(),
         "paper": s.paper.map_or(json!("blank"), |stock| json!(stock)),
+        "customPaper": s.custom_paper,
         "alignNewObjectsToPixelGrid": s.align_new_objects_to_pixel_grid,
     })
 }
@@ -64,6 +74,10 @@ fn setup(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut new = st.doc.setup.clone();
     let mut units = st.doc.units;
+    // A built-in paper type replaces the user's own.
+    if o.contains_key("paper") {
+        new.custom_paper = None;
+    }
     // The language goes first: it picks its quotes, which `quotes` may then override.
     let current = st.doc.setup.quotes;
     for (k, v) in o.iter().filter(|(k, _)| *k == "language").chain(o.iter().filter(|(k, _)| *k != "language")) {
@@ -72,6 +86,9 @@ fn setup(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         }
         apply(&mut new, &mut units, k, v, &s.prefs.flattener_presets)?;
+    }
+    if let Some(v) = o.get("customPaper") {
+        new.custom_paper = custom_paper(v, new.paper)?;
     }
     // An older build's reply passed back still applies; the moved key only gets a warning.
     let reply = |d: &Document| {
@@ -148,9 +165,32 @@ fn apply(s: &mut DocSetup, units: &mut vectorcraft_doc::Unit, k: &str, v: &Value
         "alignNewObjectsToPixelGrid" => s.align_new_objects_to_pixel_grid = flag(k, v)?,
         // Read-only values `document.setup` reports.
         "gridColorsName" | "warnings" => {}
+        // Read once the paper it lies on is known.
+        "customPaper" => {}
         _ => return Err(bad(C, format!("unknown setting `{k}`"))),
     }
     Ok(())
+}
+
+/// `null`, or a paper type of the user's own on `stock`: its name and how it takes ink, as `stock`
+/// does where a value is missing.
+fn custom_paper(v: &Value, stock: Option<PaperStock>) -> Result<Option<CustomPaper>> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let stock = stock.ok_or_else(|| bad(C, "customPaper needs a paper"))?;
+    let name = v.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(C, "customPaper needs a name"))?;
+    let own = stock.ink();
+    let value = |k: &str, d: f64| v.get(k).filter(|v| !v.is_null()).map_or(Ok(d), |v| percent(k, v, 0.0, 100.0));
+    let ink = PaperInk {
+        absorbency: value("absorbency", own.absorbency)?,
+        spread: value("spread", own.spread)?,
+        feathering: value("feathering", own.feathering)?,
+        fixing: value("fixing", own.fixing)?,
+        granulation: value("granulation", own.granulation)?,
+        drying: value("drying", own.drying)?,
+    };
+    Ok(Some(CustomPaper { name: name.to_string(), ink }))
 }
 
 /// A built-in flattener preset (by name or id) or a saved one, stored by its display name (None:

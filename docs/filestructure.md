@@ -47,6 +47,7 @@ EXTEMPORECREARE
 |   |   |-- DebugMode.kt
 |   |   |-- PenReading.kt
 |   |-- documents/
+|   |   |-- CustomPaper.kt
 |   |   |-- DocumentSettings.kt
 |   |   |-- PaperStocks.kt
 |   |   |-- RecentFiles.kt
@@ -64,6 +65,7 @@ EXTEMPORECREARE
 |       |-- EngineAnswer.kt
 |       |-- EngineTool.kt
 |       |-- LivePath.kt
+|       |-- RasterStrokeTool.kt
 |       |-- StrokeFinish.kt
 |       |-- StrokeGesture.kt
 |       |-- StrokeMode.kt
@@ -204,6 +206,8 @@ EXTEMPORECREARE
 |       |   |-- ExportToolSettingsPanel.kt
 |       |-- Fill/
 |       |   |-- FillToolSettingsPanel.kt
+|       |-- InkBrush/
+|       |   |-- InkBrushToolSettingsPanel.kt
 |       |-- Marker/
 |       |   |-- MarkerToolSettingsPanel.kt
 |       |-- Pen/
@@ -215,7 +219,6 @@ EXTEMPORECREARE
 |-- tools/
     |-- readme.md
     |-- Brush/
-    |   |-- BrushPresets.kt
     |   |-- BrushTool.kt
     |   |-- BrushToolSettings.kt
     |-- Crop/
@@ -234,6 +237,10 @@ EXTEMPORECREARE
     |-- Fill/
     |   |-- FillTool.kt
     |   |-- FillToolSettings.kt
+    |-- InkBrush/
+    |   |-- InkBrushPresets.kt
+    |   |-- InkBrushTool.kt
+    |   |-- InkBrushToolSettings.kt
     |-- Marker/
     |   |-- MarkerTool.kt
     |   |-- MarkerToolSettings.kt
@@ -255,11 +262,12 @@ EXTEMPORECREARE
             |-- brushes/
             |-- gradients/
             |-- graphic-styles/
-            |-- patterns/
-            |-- raster-brushes/
+            |-- ink-brushes/
             |   |-- index.json
-            |   |-- ink.json
-            |   |-- dry-ink.json
+            |   |-- wet.json
+            |   |-- dry.json
+            |   |-- standard.json
+            |-- patterns/
             |-- swatches/
             |-- symbols/
         |-- textures/

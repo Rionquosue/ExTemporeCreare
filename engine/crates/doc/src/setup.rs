@@ -325,7 +325,10 @@ pub struct DocSetup {
     pub background: Background,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paper: Option<crate::paper::PaperStock>,
-    /// Seed of the generated paper sheet (Xuan, Gold Fleck), so the file always opens with the same
+    /// The paper type the user made, on [`DocSetup::paper`]'s sheet; `None` for a built-in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_paper: Option<crate::paper::CustomPaper>,
+    /// Seed of the paper sheet, so the file always opens with the same
     /// texture. New documents draw one; files from before it use 0.
     #[serde(default)]
     pub paper_seed: u64,
@@ -364,6 +367,7 @@ impl Default for DocSetup {
             export_text: ExportText::Editable,
             background: Background::Transparent,
             paper: None,
+            custom_paper: None,
             paper_seed: 0,
             system_layout: false,
             align_new_objects_to_pixel_grid: false,
@@ -372,6 +376,11 @@ impl Default for DocSetup {
 }
 
 impl DocSetup {
+    /// How the document's paper takes ink. A blank page takes it as Soft Xuan.
+    pub fn paper_ink(&self) -> crate::paper::PaperInk {
+        self.custom_paper.as_ref().map_or_else(|| self.paper.unwrap_or(crate::paper::PaperStock::Soft).ink(), |c| c.ink)
+    }
+
     /// `artboard` grown by the bleed.
     pub fn bleed_rect(&self, artboard: Rect) -> Rect {
         crate::marks::outset(artboard, self.bleed)

@@ -15,7 +15,7 @@ use crate::sessions::Bridge;
 
 /// Make a new document from `settings` (`{"name", "infinite": bool, "width", "height" (pt;
 /// finite), "units"?, "colorMode"?: "rgb"|"cmyk", "ppi"?, "background"?: "transparent"|"white"|
-/// "#rrggbb"}`) → `{"infinite", "artboards"}`.
+/// "#rrggbb", "paper"?, "customPaper"? (as `document.setup` takes them)}`) → `{"infinite", "artboards"}`.
 pub fn new_document(handle: i64, settings: &str) -> String {
     guarded(handle, |b: &mut Bridge| {
         let p: Value = serde_json::from_str(settings).map_err(|e| format!("settings: {e}"))?;
@@ -50,12 +50,15 @@ pub fn new_document(handle: i64, settings: &str) -> String {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos() as u64)
                 .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            b.session.execute("document.setup", &json!({ "paper": paper, "customPaper": p.get("customPaper") })).map_err(|e| e.to_string())?;
             b.session.edit("Paper", |d, _| {
-                d.setup.paper = Some(paper);
                 d.setup.paper_seed = seed;
                 Ok(())
             }).map_err(|e| e.to_string())?;
-            std::thread::spawn(move || paper.prepare(seed));
+            // The sheet's first page ahead of its first frame.
+            let side = |k: &str| p.get(k).and_then(Value::as_f64).filter(|_| !infinite).unwrap_or(1536.0);
+            let (width, height) = (side("width"), side("height"));
+            std::thread::spawn(move || paper.prepare(seed, width, height));
         }
         // The new document's history starts here (a transparent finite one has none yet).
         if infinite || stock.is_some() || background.starts_with('#') {

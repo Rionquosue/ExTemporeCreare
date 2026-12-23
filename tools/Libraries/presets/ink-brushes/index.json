@@ -1,0 +1,19 @@
+{
+  "presets": [
+    {
+      "file": "wet.json",
+      "id": "wet",
+      "name": "Wet"
+    },
+    {
+      "file": "dry.json",
+      "id": "dry",
+      "name": "Dry"
+    },
+    {
+      "file": "standard.json",
+      "id": "standard",
+      "name": "Standard"
+    }
+  ]
+}

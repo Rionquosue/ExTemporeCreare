@@ -13,6 +13,8 @@ pub enum Section {
     WetBegin,
     /// One pen sample into the wet strand sheet (everything below it except the steps).
     WetAdd,
+    /// The strand stroke's opening repainted (inside `WetAdd`).
+    WetOpen,
     /// Time passing for the wet strand sheet between samples (`paint.step`).
     WetStep,
     /// Brush mechanics per sub-step (bristle bending, reservoirs).
@@ -37,13 +39,14 @@ pub enum Section {
     InkSettle,
 }
 
-const N: usize = 13;
+const N: usize = 14;
 
 impl Section {
     /// Every section, in report order.
     pub const ALL: [Section; N] = [
         Section::WetBegin,
         Section::WetAdd,
+        Section::WetOpen,
         Section::WetStep,
         Section::BrushAdvance,
         Section::Strands,
@@ -62,6 +65,7 @@ impl Section {
         match self {
             Section::WetBegin => "wet.begin",
             Section::WetAdd => "wet.add",
+            Section::WetOpen => "wet.open",
             Section::WetStep => "wet.step",
             Section::BrushAdvance => "brush.advance",
             Section::Strands => "strands.trace",

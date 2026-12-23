@@ -22,7 +22,7 @@ import com.extemporecreare.app.components.engine.EngineBridge
 import com.extemporecreare.app.components.tools.DrawsLive
 import com.extemporecreare.app.components.tools.LivePath
 import com.extemporecreare.app.components.tools.ToolPointer
-import com.extemporecreare.app.tools.brush.BrushTool
+import com.extemporecreare.app.components.tools.RasterStrokeTool
 import com.extemporecreare.app.tools.crop.CropTool
 import com.extemporecreare.app.tools.export.ExportTool
 import com.extemporecreare.app.ui.editor.EditorState
@@ -56,7 +56,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 
     /** The Brush's live stroke as tiles of its splotch, and the stroke it belongs to. */
     private var liveTiles: LiveTiles? = null
-    private var liveFor: BrushTool.LiveStroke? = null
+    private var liveFor: RasterStrokeTool.LiveStroke? = null
 
     /** A path tool's stroke in progress, as last drawn. */
     private var livePath: LivePath? = null
@@ -132,7 +132,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 
     override fun onDraw(canvas: Canvas) {
         val started = if (Profiler.enabled) System.nanoTime() else 0L
-        Profiler.strokeLive = (state.activeTool as? BrushTool)?.live != null
+        Profiler.strokeLive = (state.activeTool as? RasterStrokeTool<*>)?.live != null
         // Wet ink moves on with time, and a stroke that has dried is kept.
         Profiler.time("ui.tickTools") { state.tickTools(android.os.SystemClock.uptimeMillis()) }
         canvas.drawColor(SURROUND)
@@ -165,8 +165,8 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         val drawingPath = followLivePath()
         if (drawingPath != null) drawPath(canvas, drawingPath, cam) else overlays.draw(canvas, state.engine.overlays(state.viewJson()), cam.matrix(width, height))
         heldPath?.let { drawPath(canvas, it, cam) }
-        // While the Brush's wet ink moves, draw again next frame.
-        if ((state.activeTool as? BrushTool)?.wantsFrames == true) postInvalidateOnAnimation()
+        // While the Ink Brush's wet ink moves, draw again next frame.
+        if ((state.activeTool as? RasterStrokeTool<*>)?.wantsFrames == true) postInvalidateOnAnimation()
     }
 
     /**
@@ -258,7 +258,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 
     /** The Brush's live stroke: the pixels its worker fetched copied into its tiles, the splotch drawn in place. */
     private fun drawLiveStroke(canvas: Canvas, cam: Camera) {
-        val brush = state.activeTool as? BrushTool
+        val brush = state.activeTool as? RasterStrokeTool<*>
         val live = brush?.live ?: run {
             // A stroke that just ended stays drawn until the render that includes it arrives.
             val ended = liveFor

@@ -32,6 +32,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use vectorcraft_color::Paint;
+use vectorcraft_doc::paper::PaperStock;
 use vectorcraft_doc::{ImageBlob, ImageObject, Node, NodeId, NodeKind};
 use vectorcraft_geom::{Affine, Point, Rect};
 
@@ -88,7 +89,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Brush Stroke",
         [],
         None,
-        "{points: [[x, y] | [x, y, pressure 0..1]…] (document points), view: {x, y, width, height} (the view's frame, document points), zoom: screen pixels per point (0.25–64 for a new splotch's resolution), locked?: id (the locked splotch: always painted, grown to take in the view), size: screen px (20; 0.5–5000, the dab's diameter; with locked: the splotch's pixels), hardness?: % (100), spacing?: % (25; 1–1000 of the dab's diameter), flow?: % (100; 1–100), opacity?: % (100; 1–100), pressureSize?: bool (true), color?: \"#rrggbb\" (default: the stroke colour, else the fill colour, else black), speedSize?: % (0–100, how much speed thins the dabs; it and the settings after it are off by default), speedFlow?: % (0–100, how much speed lowers their flow), taperIn?, taperOut?: screen px (0–2000, the lengths the stroke tapers over), streamline?: % (0–95, smoothing of the pen's path), pressureFlow?, pressureOpacity?: % (0–100, how much light pressure lowers each dab's flow and opacity), tip?: round|bristle, bristleCount?: integer (1–512, enables wet strands), bristleLength?, bristleStiffness?: % (100; 25–300, the strands' hair length and stiffness), tipAngleFrom?: fixed|direction|tilt, tipAngle?: degrees, tipRoundness?: % (5–100), grain?: none|paper, grainScale?: % (10–1000), grainStrength?: % (0–100), dryness?: % (0–100, how fast the bristles run dry), wetEdges?: % (0–100), inkPaper?: document|soft|xuan|gold|yunlong|cotton|fine|felt, inkLoad?: % (0–100, the water a dab lays for wet ink, 0 off; shown as Water load), momentum?: % (wet bristle motion, 100), inkDensity? (shown as Ink load), absorbency?, spread?, feathering?, fixing?, granulation?, drying?, darkEdge?: % (docs/inkmodel.md)}; a point may also carry [x, y, pressure, time ms, tiltX, tiltY (degrees)] paint one whole stroke as the Brush tool does (begin, add, finish), one undo step → {id, created: bool, width, height}",
+        "{points: [[x, y] | [x, y, pressure 0..1]…] (document points), view: {x, y, width, height} (the view's frame, document points), zoom: screen pixels per point (0.25–64 for a new splotch's resolution), locked?: id (the locked splotch: always painted, grown to take in the view), size: screen px (20; 0.5–5000, the dab's diameter; with locked: the splotch's pixels), hardness?: % (100), spacing?: % (25; 1–1000 of the dab's diameter), flow?: % (100; 1–100), opacity?: % (100; 1–100), pressureSize?: bool (true), color?: \"#rrggbb\" (default: the stroke colour, else the fill colour, else black), speedSize?: % (0–100, how much speed thins the dabs; it and the settings after it are off by default), speedFlow?: % (0–100, how much speed lowers their flow), taperIn?, taperOut?: screen px (0–2000, the lengths the stroke tapers over), streamline?: % (0–95, smoothing of the pen's path), pressureFlow?, pressureOpacity?: % (0–100, how much light pressure lowers each dab's flow and opacity), tip?: round|bristle, bristleCount?: integer (1–512, enables wet strands), bristleLength?, bristleStiffness?: % (100; 25–300, the strands' hair length and stiffness), bristleSpacing?: % (100; 25–400, the room between the strands' marks), tipAngleFrom?: fixed|direction|tilt, tipAngle?: degrees, tipRoundness?: % (5–100), grain?: none|paper, grainScale?: % (10–1000), grainStrength?: % (0–100), dryness?: % (0–100, how fast the bristles run dry), wetEdges?: % (0–100), inkPaper?: document|soft|xuan|gold|yunlong|cotton|fine|felt, inkLoad?: % (0–100, the water a dab lays for wet ink, 0 off; shown as Water load), momentum?: % (wet bristle motion, 100), inkDensity? (shown as Ink load), absorbency?, spread?, feathering?, fixing?, granulation?, drying?: % (default: the paper's own), darkEdge?: % (docs/inkmodel.md)}; a point may also carry [x, y, pressure, time ms, tiltX, tiltY (degrees)] paint one whole stroke as the Brush tool does (begin, add, finish), one undo step → {id, created: bool, width, height}",
         has_doc,
         stroke_cmd
     )]
@@ -130,6 +131,7 @@ struct Brush {
     /// Strand hair length and bending stiffness relative to the defaults (1 = neutral).
     bristle_length: f64,
     bristle_stiffness: f64,
+    bristle_spacing: f64,
     ink: Option<InkParams>,
 }
 
@@ -340,6 +342,11 @@ pub struct Stroke {
     tail: VecDeque<Dab>,
     tail_cover: Vec<f32>,
     tail_box: Option<[u32; 4]>,
+    /// The strand brush's held stretch, and its opening while that is still repainted.
+    wet_tail: VecDeque<bristle::Held>,
+    opening: Option<bristle::Opening>,
+    /// The last sample's time on the sheet's clock.
+    wet_time: Option<f64>,
     /// The streamlined position (splotch pixels), and the last raw sample (splotch pixels, time,
     /// pressure, tilt).
     smooth: Option<Point>,
@@ -484,6 +491,7 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         } else { None },
         bristle_length: number(p, "bristleLength", 100.0, (25.0, 300.0), C)? / 100.0,
         bristle_stiffness: number(p, "bristleStiffness", 100.0, (25.0, 300.0), C)? / 100.0,
+        bristle_spacing: number(p, "bristleSpacing", 100.0, (25.0, 400.0), C)? / 100.0,
         ink: None,
     };
     let mut brush = brush;
@@ -491,20 +499,21 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
     if load > 0.0 {
         let pc = |k: &str, d: f64| number(p, k, d, (0.0, 100.0), C).map(|v| v / 100.0);
         let stock = match p.get("inkPaper").and_then(Value::as_str).unwrap_or("document") {
-            "document" => s.doc()?.doc.setup.paper.unwrap_or(vectorcraft_doc::paper::PaperStock::Soft),
-            name => serde_json::from_value(json!(name)).map_err(|_| bad(C, "unknown ink paper"))?,
+            "document" => s.doc()?.doc.setup.paper.unwrap_or(PaperStock::Soft),
+            name => serde_json::from_value::<PaperStock>(json!(name)).map_err(|_| bad(C, "unknown ink paper"))?,
         };
+        let paper = if p.get("inkPaper").and_then(Value::as_str).is_none_or(|n| n == "document") { s.doc()?.doc.setup.paper_ink() } else { stock.ink() };
         brush.ink = Some(InkParams {
             stock,
             seed: s.doc()?.doc.setup.paper_seed,
             load,
             density: pc("inkDensity", 80.0)?,
-            absorbency: pc("absorbency", 50.0)?,
-            spread: pc("spread", 30.0)?,
-            feathering: pc("feathering", 40.0)?,
-            fixing: pc("fixing", 40.0)?,
-            granulation: pc("granulation", 30.0)?,
-            drying: pc("drying", 30.0)?,
+            absorbency: pc("absorbency", paper.absorbency)?,
+            spread: pc("spread", paper.spread)?,
+            feathering: pc("feathering", paper.feathering)?,
+            fixing: pc("fixing", paper.fixing)?,
+            granulation: pc("granulation", paper.granulation)?,
+            drying: pc("drying", paper.drying)?,
             dark_edge: pc("darkEdge", 30.0)?,
             color: brush.color,
         });
@@ -571,7 +580,7 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
     let xf = xf * Affine::translate((x0, y0));
     let on_screen = resolution_of(xf) / zoom;
     let size_scale = if locked.is_some() { 1.0 } else { on_screen };
-    let tail_cover = if brush.taper_out > 0.0 { vec![0.0; (w as usize) * (h as usize)] } else { Vec::new() };
+    let tail_cover = if brush.taper_out > 0.0 && brush.bristle_count.is_none() { vec![0.0; (w as usize) * (h as usize)] } else { Vec::new() };
     // Where water has been on the layer, which the wet ink wicks along; the splotch's own memory,
     // grown with it, takes in what this stroke's water does.
     let layer = match target {
@@ -608,6 +617,7 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
     if let Some(wet) = &mut wet {
         wet.sheet.hold_brush(brush.size * size_scale / 2.0, on_screen);
     }
+    let opening = wet.as_ref().filter(|_| brush.bristle_count.is_some()).map(|_| bristle::Opening::default());
     let sim = brush.ink.clone().filter(|_| wet.is_none()).map(|ink| InkSim::new(ink, w, h, xf, resolution_of(xf), sources));
     Ok(Stroke {
         target,
@@ -625,6 +635,9 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         tail: VecDeque::new(),
         tail_cover,
         tail_box: None,
+        wet_tail: VecDeque::new(),
+        opening,
+        wet_time: None,
         smooth: None,
         last_raw: None,
         speed: 0.0,
@@ -787,7 +800,7 @@ impl Stroke {
     /// painted afresh at full size, or on release (`end`) tapered to the stroke's end. → the pixels
     /// changed.
     fn settle_tail(&mut self, end: bool) -> Option<[u32; 4]> {
-        if self.brush.taper_out <= 0.0 {
+        if self.brush.taper_out <= 0.0 || self.wet.is_some() {
             return None;
         }
         let mut changed = self.tail_box.take();
@@ -942,6 +955,7 @@ impl Stroke {
     /// pixels kept)`.
     pub fn finish(mut self, s: &mut Session) -> Result<(Value, Decoded)> {
         const C: &str = "paint.stroke";
+        self.lay_tail(true);
         // Streamline catches up with the pen, and the tail tapers to the stroke's end.
         if let (Some(at), Some((raw, _, pressure, _))) = (self.smooth, self.last_raw)
             && at.distance(raw) > 0.5
@@ -1281,7 +1295,7 @@ mod tests {
 // - `Decoded`: a splotch's decoded pixels kept between strokes.
 // - `Decoded::wetted`: its paper memory's bytes and pixels. `WETTED_SUFFIX`: a paper memory's key after its splotch's, "~wet". `wetted_of`: the paper memories of a layer's splotches.
 // - `Stroke::wetted`: the splotch's paper memory, grown with it; the stroke's water is added at the release and saved with the pixels in the same undo step.
-// - `Stroke`: a stroke being painted (splotch, pixels, coverage, brush, position along it, the held tail, streamline, speed, direction, tilt, a dry brush's ink).
+// - `Stroke`: a stroke being painted (splotch, pixels, coverage, brush, position along it, the held tail, the strand brush's opening and its samples' last time on the sheet's clock, streamline, speed, direction, tilt, a dry brush's ink).
 // - `ease`: clamped smoothstep. `bristle_at`: a dry brush's ink across the tip. `paint_dab`: paint one dab into a coverage buffer. `union`: two pixel boxes' union.
 // - `begin`: get a stroke and its splotch ready as the pen goes down.
 // - `Stroke::frame`: the splotch's area, size and id.

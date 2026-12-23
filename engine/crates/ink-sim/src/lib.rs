@@ -1,6 +1,7 @@
 //! Wet bristle simulation. Coordinates are backing pixels, time is milliseconds.
 use std::f64::consts::PI;
 mod filaments;
+pub mod field;
 pub mod paper;
 pub mod profile;
 use filaments::{Contact, Pose};
@@ -48,6 +49,10 @@ pub struct BristleSettings {
     pub film_ms: f64,
     /// Share of the hairs that throw ink as they spring off the paper in a fast lift.
     pub splatter: f64,
+    /// Room between the hairs' marks: wider opens bare streaks between them. 1 is neutral.
+    pub spacing: f64,
+    /// How far a hair running dry lifts off the paper's hollows. 0 is neutral.
+    pub tooth: f64,
 }
 impl Default for BristleSettings {
     fn default() -> Self {
@@ -80,6 +85,8 @@ impl Default for BristleSettings {
             reserve: 9.,
             film_ms: 83.,
             splatter: 0.12,
+            spacing: 1.0,
+            tooth: 0.,
         }
     }
 }
@@ -94,6 +101,8 @@ pub struct Settings {
     pub strength: f64,
     pub fibre: f64,
     pub wick: f64,
+    /// How strongly ink keeps to the sheet's fibres as it spreads. 0 is neutral.
+    pub runs: f64,
     pub momentum: f64,
     pub decay_ms: f64,
     pub load: f64,
@@ -144,6 +153,7 @@ impl Default for Settings {
             strength: 0.86,
             fibre: 0.46,
             wick: 12.,
+            runs: 0.,
             momentum: 1.,
             decay_ms: 120.,
             load: 1.,
@@ -531,6 +541,18 @@ pub struct Sample {
 }
 #[derive(Clone)]
 pub struct Sheet {
+    /// The tuft's share of its width for the next samples: 1, or less as a stroke tapers out.
+    pub taper: f64,
+    /// The share at the sample before, which a segment narrows from.
+    tapered: f64,
+    /// Which way the held pen points the hairs for the next samples (sheet axes), as long as the
+    /// sine of its tilt; zero for an upright pen, whose hairs simply trail the hand.
+    pub lean: [f64; 2],
+    /// The share of the tuft still off the paper as it sets down: a leaning brush meets the paper
+    /// with its hairs' tips first, that far out from the pen.
+    pub raised: f64,
+    /// The share at the sample before.
+    rising: f64,
     pub settings: Settings,
     width: usize,
     height: usize,
@@ -548,9 +570,18 @@ pub struct Sheet {
     // Hairs that have thrown ink.
     thrown: usize,
 }
+/// Angle `a` brought to -π..π.
+fn wrap(a: f64) -> f64 {
+    (a + PI).rem_euclid(2. * PI) - PI
+}
 impl Sheet {
     pub fn new(width: usize, height: usize, settings: Settings) -> Self {
         Self {
+            taper: 1.,
+            tapered: 1.,
+            lean: [0.; 2],
+            raised: 0.,
+            rising: 0.,
             settings,
             width,
             height,
@@ -717,6 +748,9 @@ impl Sheet {
                     f *= (s.wick as f32 * (0.015 + 0.14 * ((b.grain - 0.57) * 5.).clamp(0., 1.)))
                         .min(1.)
                 }
+                if s.runs > 0. {
+                    f *= (s.runs as f32 * (14. * (b.bed[2] - 1.) + 4. * (b.bed[axis] - 1.))).exp();
+                }
                 let adv = if push > 0. {
                     fraction * push / speed
                 } else {
@@ -819,6 +853,20 @@ impl Sheet {
         }
         self.active.truncate(kept);
     }
+    /// Keep the wet pixels outside `area` (x0, y0, x1, y1) still, until [`Sheet::resume`] takes them back.
+    pub fn still(&mut self, area: [f64; 4]) -> Vec<usize> {
+        let width = self.width;
+        let inside = |k: &usize| {
+            let (x, y) = ((k % width) as f64, (k / width) as f64);
+            x >= area[0] && y >= area[1] && x <= area[2] && y <= area[3]
+        };
+        let (near, far) = std::mem::take(&mut self.active).into_iter().partition(inside);
+        self.active = near;
+        far
+    }
+    pub fn resume(&mut self, still: Vec<usize>) {
+        self.active.extend(still);
+    }
     pub fn advance(&mut self, ms: f64, p: &mut impl Paper) {
         let target = self.time + ms.max(0.);
         while self.clock + 15. <= target && !self.dry() {
@@ -860,14 +908,24 @@ impl Sheet {
                 s,
             );
             self.last = Some(b);
+            self.tapered = self.taper;
+            self.rising = self.raised;
             // The tuft has no lay until the hand moves or presses on the spot.
             if s.strands {
                 return;
             }
         }
         let mut a = self.last.unwrap();
+        // A leaning pen sets the hairs down along its own axis and keeps a light pull on them; it
+        // counts from about 5 degrees on.
+        let lean = self.lean[0].hypot(self.lean[1]).min(1.);
+        let held = ((lean - 0.09) / 0.17).clamp(0., 1.);
+        let held = held * held * (3. - 2. * held);
+        let pen = self.lean[1].atan2(self.lean[0]) - PI / 2.;
+        let stiffness = s.bristles.stiffness.max(0.05);
+        let pull = 0.3 * lean * held * stiffness.powf(0.25);
         if s.strands && self.brush.travel == 0. {
-            self.brush.lay = b.angle;
+            self.brush.lay = b.angle + held * wrap(pen - b.angle);
             a.angle = b.angle;
         }
         let dx = b.x - a.x;
@@ -876,7 +934,7 @@ impl Sheet {
         let dt = (b.time - a.time).max(0.);
         let vel = [dx / dt.max(1.), dy / dt.max(1.)];
         let hand = if s.strands { vel.map(|v| v / self.brush.unit) } else { vel };
-        let turn = (b.angle - a.angle + PI).rem_euclid(2. * PI) - PI;
+        let turn = wrap(b.angle - a.angle);
         // The texture is the legacy stamp. In strand mode the actual
         // geometry supplies coverage; an empty tool still cannot deposit.
         let has_tip = !s.strands || tip.iter().any(|&a| a > 0.);
@@ -884,13 +942,15 @@ impl Sheet {
             let t = h as f64 / n as f64;
             self.advance(a.time + dt * t - self.time, p);
             let (sn, cs) = if s.strands {
-                // Paper drag swings the tuft round to trail the hand over part of its length.
+                // Paper drag swings the tuft round to trail the hand over part of its length, sooner
+                // for stiff hairs; without a lean it finds its trail at once.
                 let brush = &mut self.brush;
-                let off = (a.angle + turn * t - brush.lay + PI).rem_euclid(2. * PI) - PI;
+                let (sn, cs) = (a.angle + turn * t).sin_cos();
+                let off = wrap((sn + pull * pen.sin()).atan2(cs + pull * pen.cos()) - brush.lay);
                 let ds = dx.hypot(dy) / n as f64;
-                let reach = 0.8 * brush.girth * s.bristles.length.max(0.1);
+                let reach = 0.8 * brush.girth * s.bristles.length.max(0.1) * stiffness.powf(-0.5 * held);
                 let early = brush.travel * brush.unit < 0.3 * reach;
-                brush.lay += off * if early { 1. } else { 1. - (-ds / reach.max(1.)).exp() };
+                brush.lay += off * (1. - (-ds / if early { (reach * held).max(1e-9) } else { reach.max(1.) }).exp());
                 brush.lay.sin_cos()
             } else {
                 b.angle.sin_cos()
@@ -901,15 +961,20 @@ impl Sheet {
             let mut pressure = pressure;
             if s.strands {
                 self.brush.hold(dt / n as f64, pressure, r, hand[0].hypot(hand[1]));
-                (pressure, r) = (self.brush.grip, self.brush.girth);
+                (pressure, r) = (self.brush.grip, (self.brush.girth * (self.tapered + (self.taper - self.tapered) * t)).max(0.5));
             }
             {
                 let _t = profile::time(profile::Section::BrushAdvance);
                 self.brush.advance(dt / n as f64, pressure, hand, false, s);
             }
             let bend = s.flex.clamp(-0.3, 0.3) * r * (1. - self.brush.splay);
-            let x = a.x + dx * t + bend * cs;
-            let y = a.y + dy * t + bend * sn;
+            let tips = if s.strands {
+                0.9 * self.brush.girth * s.bristles.length * lean * held * (self.rising + (self.raised - self.rising) * t)
+            } else {
+                0.
+            };
+            let x = a.x + dx * t + bend * cs - tips * sn;
+            let y = a.y + dy * t + bend * sn + tips * cs;
             // Spread across the shaft follows the tuft, including its relaxation.
             let aspect = b.aspect
                 * (1. + s.fan.clamp(-0.5, 0.6) * self.brush.splay)
@@ -1033,6 +1098,8 @@ impl Sheet {
             }
         }
         self.last = Some(b);
+        self.tapered = self.taper;
+        self.rising = self.raised;
     }
     fn deposit(&mut self, hit: Contact, p: &mut impl Paper) {
         let Contact {
@@ -1337,13 +1404,14 @@ mod strand_count_tests {
 
 // GLOSSARY
 // - MAX_BRISTLES: the most strands a brush can have.
-// - BristleSettings: strand mechanics (count, length, stiffness, clumping, loads; hold_ms, flare, dry_brush, reserve, film_ms, splatter: lift, flying white and flung ink).
-// - Settings, contact(pressure): the brush and paper settings; the footprint at a pressure.
+// - BristleSettings: strand mechanics (count, length, stiffness, clumping, loads; hold_ms, flare, dry_brush, reserve, film_ms, splatter: lift, flying white and flung ink; spacing: room between marks; tooth: how much a dry hair misses the paper's hollows).
+// - Settings, contact(pressure): the brush and paper settings (runs: how much the wet front follows the fibres); the footprint at a pressure.
 // - Reservoir, pressure(): the ink and water a strand holds; its pressure.
 // - Brush: the strands' geometry, advance (timed as brush.advance), clump, draw (ink drawn for a demand), hold (pressure and width kept through a fast lift: grip, girth, fray; film from contact time; travel, spent and lay of the stroke).
 // - response(words, axes): pen reading to pressure and tilt.
 // - Paper (relief, factors, observe): what the sheet asks of the paper under it.
 // - Cell, depth: one pixel's wet state; how deep its ink sits.
 // - Sample: one pen sample.
-// - Sheet: the wet sheet: new, dry, pixel, totals, strand_profile, profile, advance (sheet.tick per step), hold_brush (the nib's radius and canvas resolution), push (stamp.dab per sample), tick, deposit; thrown counts flung drops.
-// - profile: per-section timing (see profile.rs); paper: the seeded paper generator; filaments: strand tracing and splatter.
+// - Sheet: the wet sheet: new, dry, pixel, totals, strand_profile, profile, advance (sheet.tick per step), still / resume (wet pixels away from an area wait), hold_brush (the nib's radius and canvas resolution), taper / tapered (the tuft's share of its width at the next and the last sample), lean (which way the held pen points the hairs), raised / rising (the share of the tuft still off the paper as it sets down, now and at the last sample), push (stamp.dab per sample), tick, deposit; thrown counts flung drops.
+// - wrap(a): an angle brought to -π..π.
+// - profile: per-section timing (see profile.rs); paper: the seeded paper generator; field: the same paper without edges, a block at a time; filaments: strand tracing and splatter.

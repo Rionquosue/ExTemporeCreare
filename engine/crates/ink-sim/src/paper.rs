@@ -136,20 +136,29 @@ fn fft1(re: &mut [f64], im: &mut [f64], inverse: bool) {
     }
 }
 
-fn fft2(re: &mut [f64], im: &mut [f64], n: usize, inverse: bool) {
+pub(crate) fn fft2(re: &mut [f64], im: &mut [f64], n: usize, inverse: bool) {
     for y in 0..n {
         fft1(&mut re[y * n..(y + 1) * n], &mut im[y * n..(y + 1) * n], inverse);
     }
-    let (mut cr, mut ci) = (vec![0.; n], vec![0.; n]);
-    for x in 0..n {
+    let (mut cr, mut ci) = (vec![0.; 16 * n], vec![0.; 16 * n]);
+    // Columns in batches, so each row's cache line is read once.
+    const BATCH: usize = 16;
+    for x0 in (0..n).step_by(BATCH) {
+        let batch = BATCH.min(n - x0);
         for y in 0..n {
-            cr[y] = re[y * n + x];
-            ci[y] = im[y * n + x];
+            for b in 0..batch {
+                cr[b * n + y] = re[y * n + x0 + b];
+                ci[b * n + y] = im[y * n + x0 + b];
+            }
         }
-        fft1(&mut cr, &mut ci, inverse);
+        for b in 0..batch {
+            fft1(&mut cr[b * n..(b + 1) * n], &mut ci[b * n..(b + 1) * n], inverse);
+        }
         for y in 0..n {
-            re[y * n + x] = cr[y];
-            im[y * n + x] = ci[y];
+            for b in 0..batch {
+                re[y * n + x0 + b] = cr[b * n + y];
+                im[y * n + x0 + b] = ci[b * n + y];
+            }
         }
     }
 }
@@ -197,7 +206,7 @@ fn gabor_hat(n: usize, theta: f64, len: f64, wid: f64, f0: f64) -> Vec<f64> {
 }
 
 /// One octave band (difference of two stretched Gaussians, the second twice as large).
-fn band_hat(n: usize, theta: f64, s: f64, stretch: f64) -> Vec<f64> {
+pub(crate) fn band_hat(n: usize, theta: f64, s: f64, stretch: f64) -> Vec<f64> {
     hat(n, theta, |u, v| gauss(u, v, stretch * s, s) - gauss(u, v, 2. * stretch * s, 2. * s))
 }
 
@@ -354,23 +363,16 @@ fn percentile(sorted: &[f64], q: f64) -> f64 {
     sorted[i] + t * (sorted[(i + 1).min(sorted.len() - 1)] - sorted[i])
 }
 
-fn median5(r: &[f64], n: usize) -> Vec<f64> {
-    let mut out = vec![0.; n * n];
+fn median_at(r: &[f64], n: usize, x: usize, y: usize) -> f64 {
     let mut win = [0.; 25];
-    for y in 0..n {
-        for x in 0..n {
-            let mut k = 0;
-            for dy in 0..5 {
-                for dx in 0..5 {
-                    win[k] = r[((y + n + dy - 2) % n) * n + (x + n + dx - 2) % n];
-                    k += 1;
-                }
-            }
-            win.select_nth_unstable_by(12, f64::total_cmp);
-            out[y * n + x] = win[12];
-        }
+    for (k, v) in win.iter_mut().enumerate() {
+        *v = r[(y + n + k / 5 - 2) % n * n + (x + n + k % 5 - 2) % n];
     }
-    out
+    *win.select_nth_unstable_by(12, f64::total_cmp).1
+}
+
+fn median5(r: &[f64], n: usize) -> Vec<f64> {
+    (0..n * n).map(|i| median_at(r, n, i % n, i / n)).collect()
 }
 
 struct Finished {
@@ -410,19 +412,49 @@ fn finish(h: &[f64], p: &PaperParams, n: usize, target: &[f64]) -> Finished {
 }
 
 /// Raises every pixel more than dmax below its 5x5 median to `to(median)`, until none remain.
-fn limit(r: &mut [f64], n: usize, dmax: f64, to: impl Fn(f64) -> f64) {
+pub(crate) fn limit(r: &mut [f64], n: usize, dmax: f64, to: impl Fn(f64) -> f64) {
+    let mut check: Vec<u32> = (0..(n * n) as u32).collect();
+    let mut queued = vec![false; n * n];
     for _ in 0..200 {
-        let m = median5(r, n);
-        let mut low = false;
-        for (v, m) in r.iter_mut().zip(m) {
-            if *v < m - dmax - 1e-9 {
-                *v = to(m);
-                low = true;
+        let mut raised: Vec<(u32, f64)> = Vec::new();
+        for &i in &check {
+            let (x, y) = (i as usize % n, i as usize / n);
+            // The median stands dmax above only where 13 of the 25 do.
+            let bar = r[i as usize] + dmax + 1e-9;
+            let mut above = 0;
+            for dy in 0..5 {
+                let row = (y + n + dy - 2) % n * n;
+                if (2..n - 2).contains(&x) {
+                    above += r[row + x - 2..row + x + 3].iter().map(|v| u32::from(*v > bar)).sum::<u32>();
+                } else {
+                    above += (0..5).map(|dx| u32::from(r[row + (x + n + dx - 2) % n] > bar)).sum::<u32>();
+                }
+                if above + 5 * (4 - dy as u32) < 13 {
+                    break;
+                }
+            }
+            if above >= 13 {
+                raised.push((i, median_at(r, n, x, y)));
             }
         }
-        if !low {
+        if raised.is_empty() {
             break;
         }
+        // Only what sees a raised pixel can change next.
+        check.clear();
+        for &(i, m) in &raised {
+            r[i as usize] = to(m);
+            let (x, y) = (i as usize % n, i as usize / n);
+            for dy in 0..5 {
+                for dx in 0..5 {
+                    let j = (y + n + dy - 2) % n * n + (x + n + dx - 2) % n;
+                    if !std::mem::replace(&mut queued[j], true) {
+                        check.push(j as u32);
+                    }
+                }
+            }
+        }
+        check.iter().for_each(|&j| queued[j as usize] = false);
     }
 }
 
@@ -503,5 +535,6 @@ pub fn slope(surface: &[u8], n: usize) -> Vec<f32> {
 // Flocs / flocs: Voronoi floc cells with per-cell impulse rate, angle offset and size factor.
 // gabor: sparse Gabor convolution noise thinned by floc rate and banked by angle and size.
 // rough / fiber: stretched fine-grain octaves and curly gradient-magnitude threads.
+// median_at / median5: 5x5 median of one pixel, of all.
 // finish / limit: clamp stage (floor blur, rank map, contrast, low clip, local-min limiter).
 // generate: seeded tile; display: display grey; slope: emboss light term.

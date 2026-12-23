@@ -1,0 +1,16 @@
+{
+  "hardness": 100,
+  "spacing": 200,
+  "roundness": 70,
+  "waterLoad": 45,
+  "inkLoad": 100,
+  "bristleCount": 64,
+  "bristleLength": 100,
+  "bristleStiffness": 100,
+  "speedThinning": 40,
+  "speedFlow": 30,
+  "taperIn": 60,
+  "taperOut": 0,
+  "streamline": 20,
+  "pressureOpacity": 30
+}

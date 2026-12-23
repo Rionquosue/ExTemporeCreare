@@ -6,7 +6,8 @@ import org.json.JSONObject
 /**
  * A new document's settings (`uistandards.md` §5.3): its [name], whether the canvas is [infinite],
  * its [width] × [height] in [units] (finite only), its [ppi], [colorMode] (`rgb` or `cmyk`, what the
- * engine supports) and [background] (`transparent`, `white` or `#rrggbb`). Document points are
+ * engine supports), its [paper] (`blank` or a built-in type; [customPaper]: the user's own type, on that
+ * sheet) and [background] (`transparent`, `white` or `#rrggbb`). Document points are
  * pixels: a length in inches, centimetres or millimetres is converted to pixels at the resolution.
  */
 data class DocumentSettings(
@@ -18,6 +19,7 @@ data class DocumentSettings(
     val ppi: Double = 144.0,
     val colorMode: String = "rgb",
     val paper: String = "blank",
+    val customPaper: CustomPaper? = null,
     val background: String = "transparent",
 ) {
     /** [value] in [units] as pixels at [ppi]. */
@@ -36,13 +38,14 @@ data class DocumentSettings(
         val (w, h) = pixels
         val o = JSONObject().put("name", name.ifBlank { "Untitled" }).put("infinite", infinite).put("colorMode", colorMode)
             .put("ppi", ppi.coerceIn(1.0, 2400.0)).put("paper", paper).put("background", background).put("units", "Pixels")
+        customPaper?.let { o.put("customPaper", it.toJson()) }
         if (!infinite) o.put("width", w.coerceIn(1.0, MAX_SIDE)).put("height", h.coerceIn(1.0, MAX_SIDE))
         return o
     }
 
     /** The settings as JSON, to keep as the defaults. */
     fun toJson(): JSONObject = JSONObject().put("name", name).put("infinite", infinite).put("width", width).put("height", height)
-        .put("units", units).put("ppi", ppi).put("colorMode", colorMode).put("background", background).put("paper", paper)
+        .put("units", units).put("ppi", ppi).put("colorMode", colorMode).put("background", background).put("paper", paper).apply { customPaper?.let { put("customPaper", it.toJson()) } }
 
     companion object {
         /** The largest side the engine takes, in points. */
@@ -61,6 +64,7 @@ data class DocumentSettings(
                 ppi = json.optDouble("ppi", d.ppi),
                 colorMode = json.optString("colorMode", d.colorMode),
                 paper = json.optString("paper").takeIf { it in PaperStocks.backgrounds } ?: d.paper,
+                customPaper = CustomPaper.fromJson(json.optJSONObject("customPaper")),
                 background = json.optString("background", d.background),
             )
         }
@@ -81,7 +85,7 @@ data class DocumentSettings(
 }
 
 // GLOSSARY
-// - DocumentSettings: a new document's name, canvas mode, size, units, ppi, colour mode and background.
+// - DocumentSettings: a new document's name, canvas mode, size, units, ppi, colour mode, paper type (paper, customPaper) and background.
 // - toPixels(value), pixels: lengths in pixels at the resolution.
 // - toEngineJson(): what EngineBridge.newDocument takes.
 // - toJson(), fromJson(json): the settings as JSON.

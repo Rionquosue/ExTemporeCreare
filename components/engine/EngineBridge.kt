@@ -118,7 +118,7 @@ class EngineBridge : AutoCloseable {
      */
     fun paintBegin(paramsJson: String): String = nativePaintBegin(live(), paramsJson)
 
-    /** Paint the live stroke on to [pointsJson] (`[[x, y, pressure]…]`) → `{"ok": {"painted": [x, y, w, h] | null}}`, splotch pixels. */
+    /** Paint the live stroke on to [pointsJson] (`[[x, y, pressure]…]`; `[]`: the pen is up) → `{"ok": {"painted": [x, y, w, h] | null}}`, splotch pixels. */
     fun paintAdd(pointsJson: String): String = nativePaintAdd(live(), pointsJson)
 
     /**

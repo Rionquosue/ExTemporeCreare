@@ -634,12 +634,19 @@ impl Sheet {
                             // Gaps follow the hairs: streaks fixed across the tuft that open
                             // and close along the stroke.
                             let (px, py) = (xx as f64 + 0.5 - q.x, yy as f64 + 0.5 - q.y);
+                            let lane = ((side + offset / (q.r * q.aspect)) * 42.).floor() as i64;
+                            // Spaced hairs leave whole lanes bare; close ones shut the gaps of a dry brush.
+                            // They lie fixed across the tuft; its outermost hairs keep the full width.
+                            let across = (px * q.cs + py * q.sn) / (q.r * q.aspect);
+                            if m.spacing > 1. && across.abs() < 0.9 && noise(across * 11. + 700., stroke) > 0.15 + 0.85 / m.spacing {
+                                continue;
+                            }
+                            let dryness = dryness * m.spacing.min(1.);
                             let dry = if dryness > 0.02 {
-                                let lane = ((side + offset / (q.r * q.aspect)) * 42.).floor() as i64;
                                 let place = along_stroke + (px * q.sn - py * q.cs) / unit;
                                 let tuft = noise(lane as f64 / 9. + 300., stroke);
                                 let film = 0.30 * noise(0.5, lane + stroke * 512) + 0.40 * noise(place / 60. + (lane % 17) as f64 * 0.37, lane + stroke * 512 + 77) + 0.30 * tuft;
-                                3.0 * ((dryness - (film - 0.5) * 1.7 - 0.5) * 5.).clamp(0., 1.) - full
+                                m.tooth * dryness.min(1.) + 3.0 * ((dryness - (film - 0.5) * 1.7 - 0.5) * 5.).clamp(0., 1.) - full
                             } else {
                                 -full
                             };
@@ -866,5 +873,5 @@ mod tests {
 // - Brush::gather_tufts: hairs clump and split as the tuft unloads. Brush::solve_rods: per-hair bend and outward flare.
 // - Sheet::throw: a hair springing off the paper flings drops, satellites or a thread (timed as strands.splatter). Sheet::drop: one of them inked.
 // - trace_filaments is timed as strands.trace (crate::profile).
-// - Sheet::trace_filaments: the hairs' contacts painted into the sheet; dry or starved hairs open paper-fixed lanes.
+// - Sheet::trace_filaments: the hairs' contacts painted into the sheet; dry or starved hairs open paper-fixed lanes, widely spaced ones lanes fixed across the tuft (spacing), and dry ones miss the hollows of sized paper (tooth).
 // - tests: flick shedding, lift tracks, bundle loading and bending, reservoirs.

@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.extemporecreare.app.components.documents.DocumentSettings
+import com.extemporecreare.app.components.engine.EngineBridge
 import com.extemporecreare.app.ui.theme.EtcColors
 import com.extemporecreare.app.ui.tools.SettingButton
 import com.extemporecreare.app.ui.tools.SettingChoice
@@ -39,11 +40,11 @@ import kotlin.math.roundToLong
  * New Document (`uistandards.md` §5.3): name, canvas mode (finite or infinite), a preset that fills
  * the editable settings, width and height in px, in, cm or mm (finite only) with an orientation
  * swap, resolution with the resulting pixel size, colour mode (what the engine supports; 8 bits
- * per channel), and background; Create or Cancel. An infinite canvas has no outer size: export
+ * per channel), paper type and background; Create or Cancel. An infinite canvas has no outer size: export
  * slices give its finite output. The dialog scrolls on small screens.
  */
 @Composable
-fun NewDocumentDialog(initial: DocumentSettings, onCreate: (DocumentSettings) -> Unit, onCancel: () -> Unit) {
+fun NewDocumentDialog(initial: DocumentSettings, engine: EngineBridge, onCreate: (DocumentSettings) -> Unit, onCancel: () -> Unit) {
     var s by remember { mutableStateOf(initial) }
     Dialog(onDismissRequest = onCancel) {
         Column(
@@ -76,7 +77,7 @@ fun NewDocumentDialog(initial: DocumentSettings, onCreate: (DocumentSettings) ->
             }
             SettingChoice("Colour", listOf("rgb" to "RGB", "cmyk" to "CMYK"), s.colorMode) { s = s.copy(colorMode = it) }
             SettingNote("8 bits per channel (the engine's).")
-            PaperPicker(s.paper, com.extemporecreare.app.components.documents.PaperStocks.backgrounds) { s = s.copy(paper = it) }
+            PaperPicker(s.paper, s.customPaper, engine) { paper, custom -> s = s.copy(paper = paper, customPaper = custom) }
             if (s.paper == "blank") BackgroundPicker(s.background) { s = s.copy(background = it) }
             val (w, h) = s.pixels
             val tooLarge = !s.infinite && (w > DocumentSettings.MAX_SIDE || h > DocumentSettings.MAX_SIDE)
@@ -128,7 +129,7 @@ private fun BackgroundPicker(current: String, onPick: (String) -> Unit) {
 }
 
 // GLOSSARY
-// - NewDocumentDialog(initial, onCreate, onCancel): the New Document dialog.
+// - NewDocumentDialog(initial, engine, onCreate, onCancel): the New Document dialog.
 // - convertUnits(s, u): settings in other units, the same size.
 // - PresetPicker(onPick): the preset dropdown.
 // - BackgroundPicker(current, onPick): transparent, white or a colour.

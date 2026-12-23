@@ -36,6 +36,7 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 - `src/cmd/texturelayer.rs`: texture layers: `texture.new` (a locked rectangle over the canvas filled with the image as a live pattern, `NodeExtras::texture` = `TextureSpec`), `texture.set` (scale); `INFINITE_EXTENT`, `TEXTURE_KEY_PREFIX`, `MAX_TEXTURE_BYTES`.
 - `src/cmd/filterlayer.rs`: filter layers: `filter.list` (the pixel filters), `filter.new` (an empty folder with `NodeExtras::filter` = `FilterSpec`), `filter.set`; the renderer draws the page in passes at them (`renderer.rs`: `filter_passes`, `apply_filter_layer`, `draw_art`).
 - `src/cmd/rasterpaint.rs`: raster painting into splotches (image objects keyed `paint-block-…`, the view's frame plus a buffer, at the zoom's resolution): `begin` (pen down: splotch reused, locked or new), `Stroke` (`frame`, `add`, `layer_pixels`, `finish`; ink: `place`, `walk_to`, `settle_tail`, `alphas`), `Sample` (a pen sample with time and tilt), `Dab`, `Tip`, `AngleFrom`, `Decoded` (pixels kept between strokes), `points_of`, `block_of`, `paint.stroke` (a whole stroke); `BLOCK_KEY_PREFIX`, `MAX_SIDE`, `MAX_PIXELS`, `RESOLUTIONS`, `BUFFER_SHARE`, `ZOOM_TOLERANCE`, `DEFAULT_SAMPLE_MS`, `FAST_SPEED`, `BRISTLES`, `GRAIN_POINTS`, `TAPER_MIN`.
+- `src/cmd/rasterpaint/bristle.rs`: the wet bristle strokes: `Wet` (the retained sheet), `Read` (a pen sample as read), `Held` (a sample waiting for the taper out), `Opening` (the stroke's first stretch, repainted as its speed and direction become known); on `Stroke`: `add_wet`, `taper_in`, `hold`, `reopen`, `lay_tail`, `lay_held`; `pointed`, `OPENING_MS`, `OPENING_WIDTHS`.
 - `src/cmd/rasterpaint/inkflow/grain.rs` holds `Grain`, the document-space fibre lookup and transport projection for each wet stroke.
 - `src/cmd/rasterpaint/inkflow.rs`: wet ink on absorbent paper, Wang & Rokne's pressure-based diffusion model (`docs/inkmodel.md`): `InkParams`, `InkSim` (`reach`, `deposit`, `advance`, `settle`, `is_dry`, `record_wetted`, `transmittance`, `bounds`), `Wetted` (a splotch's paper memory), `STEPS_PER_MS`.
 - `src/cmd/rasterpaint/inkmaps.rs`: the Brush's built-in ink images: `bristle_tip`, `paper_grain` (procedural, made once), `sample_tip`, `sample_grain`; `TIP_SIZE`, `GRAIN_SIZE`.
@@ -46,7 +47,8 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 - `ink-sim/src/paper.rs`: the procedural Xuan generator: `PaperParams` (`set`, `entries`, `clamped`), `PaperTile` (relief, surface, `limiter_max`, `floor`), `generate`, `display`, `slope`; `FLOOR_SIGMA_MIN`, `GRAIN_SIGMA_MIN`, `DMAX_MAX`, `LOW_PCT_MIN`. `BristleSettings` gains `length`, `stiffness`, `hold_ms`, `flare`, `dry_brush`, `reserve`, `film_ms` and `splatter`; `Sheet::hold_brush`, `Brush::hold`, `Sheet::throw` and `Sheet::drop` drive the lift and the flung ink.
 - `ink-sim/src/profile.rs`: per-section timing: `Section` (`ALL`, `name`), `set_enabled`, `enabled`, `reset`, `Timer`, `time`, `Figures`, `report`.
 - `engine/src/cmd/debugprofile.rs`: the `debug.profile` command (`specs`).
-- `doc/src/paper.rs`: `PaperSheet` (a stock resolved for one seed: `relief`, `emboss_slope`); `PaperStock::seeded`, `prepare`, `sheet`; `EMBOSS_PAPER`, `EMBOSS_INK`.
+- `doc/src/paper.rs`: `PaperStock` (`ink`, `seeded`, `prepare`, `picture`, `surround`, `sheet`), `PaperInk` (the six ink values), `CustomPaper`, `Cut` (the part of a sheet the renderer asks for), `PaperSheet` (a stock's endless sheet for one seed: `relief`, `emboss_slope`), `scattered`; `EMBOSS_PAPER`, `EMBOSS_INK`.
+- `ink-sim/src/field.rs`: `Field` (the noise sheet without edges: `new`, `saved`, `block`, `far`), `Block`, `threads`; `BLOCK`, `FAR`.
 
 ## engine/crates/penreplay (`etc-penreplay`, development macro)
 
@@ -97,13 +99,15 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 ## components/documents
 
 - `RecentFiles.kt`: `RecentFiles` (`Recent`; `list`, `add`, `remove`, `clear`, `exists`, `thumbnail`): up to ten recent documents with persisted access and each `.etc`'s thumbnail.
-- `PaperStocks.kt` supplies the document and wet brush lists for `document/PaperPicker.kt`. The engine pairs their colour and relief in `engine/crates/doc/src/paper.rs` (`PaperStock`).
+- `PaperStocks.kt`: `PaperStocks` (`papers`, `backgrounds`): the built-in paper types for `document/PaperPicker.kt`. The engine holds their sheets and ink values in `engine/crates/doc/src/paper.rs` (`PaperStock`).
+- `CustomPaper.kt`: `CustomPaper` (`name`, `paper`, `ink`; `KEYS`, `inkOf`, `toJson`, `fromJson`, `saved`, `keep`): a paper type the user made, and their list on the device.
 - `DocumentSettings.kt`: `DocumentSettings` (`toPixels`, `pixels`, `toEngineJson`, `toJson`, `fromJson`, `defaults`, `keepDefaults`): a new document's settings and the reusable defaults.
 
 ## components/tools (shared by the dial tools)
 
 - `CanvasTool.kt`: `CanvasTool`, a rotary dial tool: `name`, `activate`, `pointer`, `deactivate`.
 - `EngineTool.kt`: `EngineTool<S>`, a dial tool built on an engine tool, with saved settings: `settings`, `isActive`, `engineToolId`, `pushSettings`, `update`, `setOption`.
+- `RasterStrokeTool.kt`: `RasterStrokeTool<S>`, the base of Brush and Ink Brush (`wetInk`, `strokeJson`; live raster strokes into splotches; engine `hand` chosen, no input): `LiveStroke`, `Frame`, `live`, `locked`, `setLocked`, `takeFrame`, `onFrame` (the stroke's engine work runs on one worker thread).
 - `DragBox.kt`: `DragBox`, a rectangle a drag edits (`Grip`: `INSIDE`, `BOTTOM_RIGHT`; `gripAt`, `drag`, `snap`, `resizeAboutCentre`, `contains`, `copy`, `sameAs`; `of`, `reach`). Crop's canvas box and Export's slices.
 - `EngineAnswer.kt`: `EngineAnswer`, one bridge answer parsed: `isOk`, `okObject`, `error`.
 - `ToolPointer.kt`: `ToolPointer` (`Kind`: `DOWN`, `DRAG`, `UP`, `MOVE`; `tiltX`, `tiltY`, `rotation` from a stylus), a pointer event in document points: `toJson`.
@@ -119,8 +123,8 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 
 ## tools (dial tools)
 
-- `Brush/BrushPresets.kt`: `BrushPresets` (the raster Brush's built-in presets from the `presets/raster-brushes` assets: `all`, `matching`), `Preset`.
-- `Brush/BrushTool.kt`: `BrushTool` (live raster strokes into splotches; engine `hand` chosen, no input): `LiveStroke`, `Frame`, `live`, `locked`, `setLocked`, `takeFrame`, `onFrame` (the stroke's engine work runs on one worker thread); `Brush/BrushToolSettings.kt`: `BrushToolSettings`.
+- `InkBrush/InkBrushTool.kt`: `InkBrushTool` (wet ink laid bristle by bristle on the document's paper type; `PAPER_GRAIN`); `InkBrush/InkBrushToolSettings.kt`: `InkBrushToolSettings`; `InkBrush/InkBrushPresets.kt`: `InkBrushPresets` (Wet, Dry, Standard from the `presets/ink-brushes` assets: `all`, `matching`), `Preset`.
+- `Brush/BrushTool.kt`: `BrushTool` (the dry raster brush); `Brush/BrushToolSettings.kt`: `BrushToolSettings`.
 - `Marker/MarkerTool.kt`: `MarkerTool` (engine `paintbrush` / `blobBrush`; was the Brush tool); `Marker/MarkerToolSettings.kt`: `MarkerTip` (`ROUND`, `OVAL`, `CHISEL`), `TipOrientation` (`FIXED`, `TILT`, `ROTATION`, falling back to tilt without barrel rotation), `MarkerToolSettings`. `MarkerTool.TIP_BRUSH` is the document Calligraphic brush that draws the Paintbrush's oval and chisel tips.
 - `Pen/PenTool.kt`: `PenTool` (engine `pen`); `Pen/PenToolSettings.kt`: `PenToolSettings`.
 - `Eraser/EraserTool.kt`: `EraserTool` (engine `eraser`); `Eraser/EraserToolSettings.kt`: `EraserToolSettings`.

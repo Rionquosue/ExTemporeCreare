@@ -107,8 +107,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             when (dialog) {
-                DialogShown.NEW_DOCUMENT -> NewDocumentDialog(DocumentSettings.defaults(this), { dialog = DialogShown.NONE; state.newDocument(it) }, { dialog = DialogShown.NONE })
-                DialogShown.DEFAULTS -> NewDocumentDialog(DocumentSettings.defaults(this), { DocumentSettings.keepDefaults(this, it); dialog = DialogShown.SETTINGS }, { dialog = DialogShown.SETTINGS })
+                DialogShown.NEW_DOCUMENT -> NewDocumentDialog(DocumentSettings.defaults(this), state.engine, { dialog = DialogShown.NONE; state.newDocument(it) }, { dialog = DialogShown.NONE })
+                DialogShown.DEFAULTS -> NewDocumentDialog(DocumentSettings.defaults(this), state.engine, { DocumentSettings.keepDefaults(this, it); dialog = DialogShown.SETTINGS }, { dialog = DialogShown.SETTINGS })
                 DialogShown.SETTINGS -> SettingsDialog(
                     defaultsSummary = summary(DocumentSettings.defaults(this)),
                     onEditDefaults = { dialog = DialogShown.DEFAULTS },

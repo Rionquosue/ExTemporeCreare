@@ -73,7 +73,7 @@ private val Tabular = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, 
 
 /** [value] with at most [decimals] decimals, trailing zeros dropped. */
 fun formatNumber(value: Double, decimals: Int = 2): String =
-    String.format(Locale.ROOT, "%.${decimals}f", value).trimEnd('0').trimEnd('.')
+    String.format(Locale.ROOT, "%.${decimals}f", value).let { if ('.' in it) it.trimEnd('0').trimEnd('.') else it }
 
 /**
  * A labelled slider for [value] between [min] and [max], its value and [unit] beside the label.

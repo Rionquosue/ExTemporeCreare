@@ -7,10 +7,11 @@ const BYTES: usize = PaperStock::SIDE * PaperStock::SIDE * 4;
 pub(in crate::cmd::rasterpaint) struct Grain {
     map: &'static [u8; BYTES],
     axes: [[f32; 2]; 2],
+    seed: u64,
 }
 
 impl Grain {
-    pub(in crate::cmd::rasterpaint) fn new(stock: PaperStock, xf: Affine) -> Self {
+    pub(in crate::cmd::rasterpaint) fn new(stock: PaperStock, seed: u64, xf: Affine) -> Self {
         let map = match stock {
             PaperStock::Gold | PaperStock::Xuan => include_bytes!("maps/xuan.bin"),
             PaperStock::Soft => include_bytes!("maps/soft.bin"),
@@ -24,12 +25,14 @@ impl Grain {
             let length = x.hypot(y).max(f64::EPSILON);
             [(x/length) as f32, (y/length) as f32]
         };
-        Self { map, axes: [unit(a,b), unit(c,d)] }
+        Self { map, axes: [unit(a,b), unit(c,d)], seed }
     }
 
     pub(in crate::cmd::rasterpaint) fn sample(&self, at: Point) -> [f32; 3] {
         let wrap = |v: f64| (v.floor() as i64).rem_euclid(PaperStock::SIDE as i64) as usize;
-        let i = 4 * (wrap(at.y) * PaperStock::SIDE + wrap(at.x));
+        // Patches of the map at random offsets, as the painted sheets are laid: it never repeats.
+        let [x, y] = vectorcraft_doc::paper::scattered(self.seed, at.x, at.y);
+        let i = 4 * (wrap(y) * PaperStock::SIDE + wrap(x));
         self.response([u16::from_le_bytes([self.map[i],self.map[i+1]]),
                        u16::from_le_bytes([self.map[i+2],self.map[i+3]])])
     }
@@ -47,7 +50,7 @@ mod tests {
     use super::*;
     #[test]
     fn crossing_depth_size_and_rotation() {
-        let g = Grain::new(PaperStock::Gold, Affine::IDENTITY);
+        let g = Grain::new(PaperStock::Gold, 7, Affine::IDENTITY);
         let straight = 31 | (15<<6);
         let v = g.response([straight;2]);
         assert!(v[1]>v[0]);
@@ -56,10 +59,12 @@ mod tests {
         assert!(deep[1]<v[1] && deep[2]>v[2]);
         let cross = g.response([straight-20,straight+20]);
         assert!((cross[0]-cross[1]).abs()<1e-5);
-        let r = Grain::new(PaperStock::Gold, Affine::rotate(std::f64::consts::FRAC_PI_2));
+        let r = Grain::new(PaperStock::Gold, 7, Affine::rotate(std::f64::consts::FRAC_PI_2));
         assert_eq!(r.response([straight;2])[0],v[1]);
-        assert_eq!(g.sample(Point::new(-0.5,-1.5)),g.sample(Point::new(511.5,510.5)));
+        let row = |y: f64| (0..64).map(|x| g.sample(Point::new(f64::from(x) + 0.5, y))).collect::<Vec<_>>();
+        assert_eq!(row(3.5), row(3.5));
+        assert_ne!(row(3.5), row(3.5 + 512.0), "the map does not repeat");
     }
 }
 // GLOSSARY
-// Grain holds a stock's two-bed map and the splotch axes in document space.
+// Grain holds a stock's two-bed map, the splotch axes in document space and the paper seed that scatters the map.

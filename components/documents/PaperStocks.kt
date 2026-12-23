@@ -1,5 +1,6 @@
 package com.extemporecreare.app.components.documents
 
+/** The built-in paper types the engine knows, in menu order, and their names. */
 object PaperStocks {
     val papers = linkedMapOf(
         "soft" to "Soft Xuan",
@@ -11,8 +12,7 @@ object PaperStocks {
         "felt" to "Cold press · Felt",
     )
     val backgrounds = mapOf("blank" to "Blank") + papers
-    val ink = mapOf("document" to "Follow document") + papers
 }
 
 // GLOSSARY
-// PaperStocks supplies the document and brush choices and their saved names.
+// PaperStocks supplies the built-in paper types and their saved names (papers), and those with Blank (backgrounds).

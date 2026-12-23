@@ -13,6 +13,7 @@ use super::node_checks::{
 use super::options::{AntiAlias, ISOLATION_DIM, MAX_CONTEXT_SIDE, RenderOptions, Rendered, downsample, supersample_factor};
 use super::paint::{SUBSTITUTED, blend_mode, fill_rule};
 use super::text_geom::{TextGeom, text_geom, text_geom_snapped};
+use vectorcraft_doc::paper::{Cut, PaperStock};
 use super::threads::{default_threads, single_threaded_context};
 use super::{
     Affine, AppearanceItem, Arc, BezPath, BlendMode, Compose, Composite, Document, FillRule, FrameCache, HashMap, Ink, Mix, Node, NodeId, NodeKind,
@@ -279,46 +280,24 @@ impl Renderer {
         ctx.set_aliasing_threshold(opts.anti_alias.threshold());
         self.raster = raster_settings(opts);
         if let Some(stock) = f.doc.setup.paper.filter(|_| !opts.outline && opts.mask_view.is_none()) {
-            use vello_cpu::color::PremulRgba8;
-            use std::sync::OnceLock;
-            static DISPLAY: [OnceLock<Arc<Pixmap>>; 7] = [const { OnceLock::new() }; 7];
-            // Seeded sheets (Xuan, Gold Fleck) differ per document: keep one tile per seed.
-            static SEEDED: std::sync::Mutex<Vec<(usize, u64, Arc<Pixmap>)>> = std::sync::Mutex::new(Vec::new());
-            let seed = f.doc.setup.paper_seed;
-            let make = || {
-                let side = stock.display_side() as u16;
-                let pixels = stock.display_pixels(seed).map(|[r,g,b]| {
-                    let [r,g,b,a] = f.ink.fixed8([r,g,b,255]);
-                    PremulRgba8 { r,g,b,a }
-                }).collect();
-                Arc::new(Pixmap::from_parts(pixels, side, side))
-            };
-            let tile = if !matches!(f.ink, Ink::Display) {
-                make()
-            } else if stock.seeded() {
-                let mut kept = SEEDED.lock().unwrap_or_else(|e| e.into_inner());
-                match kept.iter().find(|(s, k, _)| *s == stock as usize && *k == seed) {
-                    Some((_, _, t)) => t.clone(),
-                    None => {
-                        let t = make();
-                        kept.push((stock as usize, seed, t.clone()));
-                        t
-                    }
-                }
+            let rects: Vec<Rect> = if f.doc.artboards.is_empty() {
+                vec![f.visible]
             } else {
-                DISPLAY[stock as usize].get_or_init(make).clone()
+                f.doc.artboards.iter().map(|ab| ab.rect.intersect(f.visible)).filter(|r| r.area() > 0.0).collect()
             };
-            ctx.set_transform(f.view);
-            ctx.reset_paint_transform();
-            ctx.set_paint(vello_cpu::Image {
-                image: vello_cpu::ImageSource::Pixmap(tile),
-                sampler: peniko::ImageSampler { x_extend: peniko::Extend::Repeat, y_extend: peniko::Extend::Repeat,
-                    quality: peniko::ImageQuality::Medium, alpha: 1.0 },
-            });
-            if f.doc.artboards.is_empty() {
-                ctx.fill_rect(&f.visible);
-            } else {
-                for ab in &f.doc.artboards { ctx.fill_rect(&ab.rect); }
+            if let Some(all) = rects.iter().copied().reduce(|a, b| a.union(b)) {
+                let zoom = f.view.determinant().abs().sqrt();
+                let cut = Cut::new([all.x0, all.y0, all.x1, all.y1], zoom);
+                let (cut, picture) = paper_picture(stock, f.doc.setup.paper_seed, cut, f.ink);
+                ctx.set_transform(f.view);
+                ctx.set_paint_transform(Affine::translate(cut.origin()) * Affine::scale(cut.step()));
+                ctx.set_paint(vello_cpu::Image {
+                    image: vello_cpu::ImageSource::Pixmap(picture),
+                    sampler: peniko::ImageSampler { x_extend: peniko::Extend::Pad, y_extend: peniko::Extend::Pad,
+                        quality: peniko::ImageQuality::Medium, alpha: 1.0 },
+                });
+                for r in &rects { ctx.fill_rect(r); }
+                ctx.reset_paint_transform();
             }
         } else if opts.artboards && !opts.outline {
             // Paper: white on screen, no ink on the ink planes; with a proof that preserves the
@@ -581,6 +560,36 @@ pub(crate) fn over_background(pixels: &mut [u8], [r, g, b, a]: [u8; 4]) {
             *v = (u32::from(*v) + (bg * rest + 127) / 255).min(255) as u8;
         }
     }
+}
+
+/// Part `cut` of the document's paper in `ink`'s colours, or a kept larger part, with its place.
+fn paper_picture(stock: PaperStock, seed: u64, cut: Cut, ink: Ink) -> (Cut, Arc<Pixmap>) {
+    /// The last pictures on screen: a view of each open document, and the ones before a pan.
+    static KEPT: std::sync::Mutex<Vec<(PaperStock, u64, Cut, Arc<Pixmap>)>> = std::sync::Mutex::new(Vec::new());
+    let screen = matches!(ink, Ink::Display);
+    let lock = || KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if screen && let Some((_, _, c, p)) = lock().iter().find(|(s, k, c, _)| *s == stock && *k == seed && c.holds(&cut)) {
+        return (*c, p.clone());
+    }
+    let pixels = stock
+        .picture(seed, &cut)
+        .into_iter()
+        .map(|[r, g, b]| {
+            let [r, g, b, a] = ink.fixed8([r, g, b, 255]);
+            vello_cpu::color::PremulRgba8 { r, g, b, a }
+        })
+        .collect();
+    let picture = Arc::new(Pixmap::from_parts(pixels, cut.width as u16, cut.height as u16));
+    if screen {
+        let mut kept = lock();
+        if kept.len() >= 4 {
+            kept.remove(0);
+        }
+        kept.push((stock, seed, cut, picture.clone()));
+        drop(kept);
+        std::thread::spawn(move || stock.surround(seed, &cut));
+    }
+    (cut, picture)
 }
 
 /// The page's visible filter layers in paint order, and the objects drawn in each passage around
