@@ -34,6 +34,20 @@ pub struct BristleSettings {
     pub length: f64,
     /// Bending stiffness of every hair relative to its material default. 1 is neutral.
     pub stiffness: f64,
+    /// How long a splayed tuft keeps its spread through a fast lift, in ms at neutral length
+    /// and stiffness. A slow lift lets the paper comb it back to a point.
+    pub hold_ms: f64,
+    /// How far the tips flick outwards as the tuft frays, in contact radii.
+    pub flare: f64,
+    /// Dry brush (flying white): how readily gaps open from speed, light pressure and spent ink.
+    pub dry_brush: f64,
+    /// Stroke length one load lasts, in brush diameters, before the belly runs dry.
+    pub reserve: f64,
+    /// Contact time in ms that wets the paper to about 60% of a flood. Longer: speed thins
+    /// the ink sooner.
+    pub film_ms: f64,
+    /// Share of the hairs that throw ink as they spring off the paper in a fast lift.
+    pub splatter: f64,
 }
 impl Default for BristleSettings {
     fn default() -> Self {
@@ -60,6 +74,12 @@ impl Default for BristleSettings {
             outer_flow: 0.78,
             length: 1.0,
             stiffness: 1.0,
+            hold_ms: 80.,
+            flare: 0.3,
+            dry_brush: 1.5,
+            reserve: 9.,
+            film_ms: 83.,
+            splatter: 0.12,
         }
     }
 }
@@ -213,8 +233,41 @@ struct Brush {
     velocity: [f64; 2],
     lag: [f64; 2],
     feed: f64,
+    // The spread tuft through a lift: pressure and radius it still holds, how
+    // far the pen has left it behind (0 seated, 1 clear of the paper), the
+    // stroke's travel and how much of its load is spent.
+    grip: f64,
+    girth: f64,
+    fray: f64,
+    travel: f64,
+    spent: f64,
+    // Ink a spot can take from this pass, in full loads, from how long hairs stay on it.
+    film: f64,
+    // Direction the tuft lies in, following the hand.
+    lay: f64,
+    // Sheet pixels per unit of hand movement, and the ink held relative to the reference brush.
+    unit: f64,
+    supply: f64,
 }
 impl Brush {
+    /// Follow the pen's pressure and radius. Pressing spreads the tuft at once; a fast lift
+    /// outruns its elastic recovery, so the footprint stays wide while hairs leave the paper.
+    fn hold(&mut self, dt: f64, pressure: f64, r: f64, speed: f64) {
+        let m = self.mechanics;
+        let u = ((speed - 1.2) / 3.0).clamp(0., 1.);
+        let tau = 5. + m.hold_ms * u * u * (3. - 2. * u) * m.length.max(0.1) / m.stiffness.max(0.05);
+        let keep = (-dt / tau).exp();
+        self.grip = pressure.max(pressure + (self.grip - pressure) * keep);
+        self.girth = r.max(r + (self.girth - r) * keep);
+        self.fray = (1. - pressure / self.grip.max(1e-6)).clamp(0., 1.);
+        self.travel += speed * dt;
+        // The film left behind grows with contact time: a slow hand floods, a fast one skims.
+        let [vx, vy] = self.velocity;
+        let pace = 0.5 * speed + 0.5 * vx.hypot(vy);
+        let contact = (self.girth / self.unit + 40.) / pace.max(0.05);
+        self.film = 0.3 + 1.9 * (1. - (-contact / m.film_ms.max(1.)).exp());
+        self.spent += self.film * speed * dt / (self.girth / self.unit + 100.) / m.reserve.max(0.1);
+    }
     fn geometry(&mut self) {
         let count = self.rows.len();
         for (b, row) in self.rows.iter_mut().enumerate() {
@@ -258,6 +311,8 @@ impl Brush {
             rows: vec![[Reservoir::default(); 10]; n],
             centers: (0..n).map(|i| i as f64 + 0.5).collect(),
             bridges: vec![0.; n + 1],
+            unit: 1.,
+            supply: 1.,
             ..Self::default()
         };
         a.pack();
@@ -399,15 +454,19 @@ impl Brush {
     }
     fn draw(&mut self, b: usize, j: usize, demand: f64) -> (f64, f64) {
         let a = &mut self.rows[b][j];
-        let v = a
-            .water
-            .min(demand * (a.water / a.cap).clamp(0., 1.2).sqrt());
+        // A hair prints at full strength until it is nearly empty; dryness opens gaps instead.
+        let give = if self.rods.is_empty() {
+            (a.water / a.cap).clamp(0., 1.2).sqrt()
+        } else {
+            (3. * a.water / a.cap).min(1.)
+        };
+        let v = a.water.min(demand / self.supply * give);
         let m = a
             .ink
             .min(v * a.ink / a.water.max(1e-9) * self.mechanics.pigment_release);
         a.water -= v;
         a.ink -= m;
-        (v, m)
+        (v * self.supply, m * self.supply)
     }
 }
 pub fn response(words: [u16; 2], axes: [[f32; 2]; 2]) -> [f32; 3] {
@@ -486,6 +545,8 @@ pub struct Sheet {
     pub bounds: Option<[usize; 4]>,
     pub deposited: [f64; 2],
     pub evaporated: f64,
+    // Hairs that have thrown ink.
+    thrown: usize,
 }
 impl Sheet {
     pub fn new(width: usize, height: usize, settings: Settings) -> Self {
@@ -504,7 +565,17 @@ impl Sheet {
             bounds: None,
             deposited: [0.; 2],
             evaporated: 0.,
+            thrown: 0,
         }
+    }
+    /// The strand brush in the hand: its full contact radius and the sheet pixels per screen pixel.
+    /// Speeds and lengths are judged as the hand moves, whatever the canvas resolution, and a
+    /// bigger brush holds more ink. Neutral at 115 px and 1.2.
+    pub fn hold_brush(&mut self, nib: f64, resolution: f64) {
+        let unit = resolution.max(1e-3) / 1.2;
+        let nib = nib.max(0.5) / unit;
+        self.brush.unit = unit;
+        self.brush.supply = unit * unit * nib / 115. * (nib + 120.) / 235.;
     }
     fn index(&self, x: usize, y: usize) -> usize {
         self.tiles[y / 8 * self.width.div_ceil(8) + x / 8] as usize + (y % 8) * 8 + x % 8
@@ -771,7 +842,10 @@ impl Sheet {
             for rod in &mut self.brush.rods {
                 rod.initialized = false;
                 rod.gap = 1.;
+                rod.gone = false;
             }
+            (self.brush.grip, self.brush.girth, self.brush.fray) = (0., 0., 0.);
+            (self.brush.travel, self.brush.spent) = (0., 0.);
             self.brush.advance(
                 (b.time
                     - if s.strands {
@@ -786,13 +860,22 @@ impl Sheet {
                 s,
             );
             self.last = Some(b);
+            // The tuft has no lay until the hand moves or presses on the spot.
+            if s.strands {
+                return;
+            }
         }
-        let a = self.last.unwrap();
+        let mut a = self.last.unwrap();
+        if s.strands && self.brush.travel == 0. {
+            self.brush.lay = b.angle;
+            a.angle = b.angle;
+        }
         let dx = b.x - a.x;
         let dy = b.y - a.y;
         let n = (dx.hypot(dy) / 1.9).ceil().max(1.) as usize;
         let dt = (b.time - a.time).max(0.);
         let vel = [dx / dt.max(1.), dy / dt.max(1.)];
+        let hand = if s.strands { vel.map(|v| v / self.brush.unit) } else { vel };
         let turn = (b.angle - a.angle + PI).rem_euclid(2. * PI) - PI;
         // The texture is the legacy stamp. In strand mode the actual
         // geometry supplies coverage; an empty tool still cannot deposit.
@@ -801,25 +884,39 @@ impl Sheet {
             let t = h as f64 / n as f64;
             self.advance(a.time + dt * t - self.time, p);
             let (sn, cs) = if s.strands {
-                (a.angle + turn * t).sin_cos()
+                // Paper drag swings the tuft round to trail the hand over part of its length.
+                let brush = &mut self.brush;
+                let off = (a.angle + turn * t - brush.lay + PI).rem_euclid(2. * PI) - PI;
+                let ds = dx.hypot(dy) / n as f64;
+                let reach = 0.8 * brush.girth * s.bristles.length.max(0.1);
+                let early = brush.travel * brush.unit < 0.3 * reach;
+                brush.lay += off * if early { 1. } else { 1. - (-ds / reach.max(1.)).exp() };
+                brush.lay.sin_cos()
             } else {
                 b.angle.sin_cos()
             };
             let pressure = a.pressure + (b.pressure - a.pressure) * t;
+            let (ratio, transfer) = s.contact(pressure);
+            let mut r = ((a.radius + (b.radius - a.radius) * t) * ratio).max(0.5);
+            let mut pressure = pressure;
+            if s.strands {
+                self.brush.hold(dt / n as f64, pressure, r, hand[0].hypot(hand[1]));
+                (pressure, r) = (self.brush.grip, self.brush.girth);
+            }
             {
                 let _t = profile::time(profile::Section::BrushAdvance);
-                self.brush.advance(dt / n as f64, pressure, vel, false, s);
+                self.brush.advance(dt / n as f64, pressure, hand, false, s);
             }
-            let (ratio, transfer) = s.contact(pressure);
-            let r = ((a.radius + (b.radius - a.radius) * t) * ratio).max(0.5);
             let bend = s.flex.clamp(-0.3, 0.3) * r * (1. - self.brush.splay);
             let x = a.x + dx * t + bend * cs;
             let y = a.y + dy * t + bend * sn;
             // Spread across the shaft follows the tuft, including its relaxation.
-            let aspect = b.aspect * (1. + s.fan.clamp(-0.5, 0.6) * self.brush.splay);
+            let aspect = b.aspect
+                * (1. + s.fan.clamp(-0.5, 0.6) * self.brush.splay)
+                * if s.strands { 1. + 0.55 * self.brush.splay } else { 1. };
             let dwell = if s.strands {
                 let speed = self.brush.velocity[0].hypot(self.brush.velocity[1]);
-                1. - (-r / (s.bristles.dwell_ms * speed.max(0.01))).exp()
+                1. - (-r / (s.bristles.dwell_ms * self.brush.unit * speed.max(0.01))).exp()
             } else {
                 0.
             };
@@ -827,11 +924,7 @@ impl Sheet {
                 if b.flow > 0. && has_tip {
                     self.trace_filaments(
                         Pose {
-                            v: vel,
-                            // Fraction of a full pressure release over 40 ms.
-                            unloading: ((a.pressure - b.pressure) * 40. / dt.max(1.))
-                                .clamp(0., 1.)
-                                .powi(2),
+                            v: hand,
                             x,
                             y,
                             r,
@@ -930,6 +1023,8 @@ impl Sheet {
                                 level,
                                 height: 0.,
                                 coupling: 1.,
+                                dry: 0.,
+                                film: 1.,
                             },
                             p,
                         );
@@ -955,14 +1050,18 @@ impl Sheet {
             level,
             height,
             coupling,
+            dry,
+            film,
         } = hit;
         let s = self.settings;
         let i = self.open(xx, yy, p);
         let c = &mut self.cells[i];
         let mask = if s.strands {
             // A recessed fibre must press further to touch a valley.
-            // The liquid bridge releases over a thin band of paper relief.
-            let support = (0.5 + 3.0 * (1.65 * (c.grain as f64 - 0.5) - height)).clamp(0., 1.);
+            // The liquid bridge releases over a thin band of paper relief: ink
+            // lands at full strength or not at all, and a drying hair reaches
+            // only the peaks.
+            let support = (0.5 + 14.0 * (1.65 * (c.grain as f64 - 0.5) - height - dry)).clamp(0., 1.);
             if support <= 0. {
                 return;
             }
@@ -974,13 +1073,20 @@ impl Sheet {
             c.stroke = self.stroke;
             c.coverage = 0.;
         }
-        let coverage = mask * (1. - c.coverage as f64);
+        let coverage = if s.strands {
+            // Loaded hair prints solid wherever it touches.
+            (mask * 2.5).min(1.) * (film - c.coverage as f64).max(0.)
+        } else {
+            mask * (1. - c.coverage as f64)
+        };
         if !s.strands {
             c.coverage += coverage as f32;
         }
         // Finite contact on low paper relief. Overlapping dabs share
         // coverage so a missed fraction cannot accumulate to full ink.
-        let contact = ((c.grain as f64 + 0.07 * pressure - 0.10) * 7.).clamp(0.15, 1.);
+        // A flooding brush fills the pores; only a thin film bridges them.
+        let flood = if s.strands { (film - 0.4).clamp(0.15, 1.) } else { 0.15 };
+        let contact = ((c.grain as f64 + 0.07 * pressure - 0.10) * 7.).clamp(flood, 1.);
         let da = if s.split_tufts || s.strands {
             coverage * contact
         } else {
@@ -991,7 +1097,7 @@ impl Sheet {
         }
         let brush = &mut self.brush;
         let squeeze = (1. + 0.7 * (pressure - brush.splay) + brush.lag[0] * rx + brush.lag[1] * ry)
-            .clamp(0.48, 1.48);
+            .clamp(if s.strands { 1. } else { 0.48 }, 1.48);
         let wet = (c.w as f64 / 0.76).min(1.);
         let contact_load = if s.strands {
             let compression = (0.65 * pressure + 0.35 * brush.splay).clamp(0., 1.);
@@ -1013,9 +1119,9 @@ impl Sheet {
         if water <= 0. {
             return;
         }
-        // An exhausted hair must not block a loaded neighbour.
+        // An exhausted hair must not block a loaded neighbour: only ink delivered counts.
         if s.strands {
-            c.coverage += coverage as f32;
+            c.coverage += (coverage * (water / demand).min(1.)) as f32;
         }
         self.deposited[0] += water;
         self.deposited[1] += ink;
@@ -1231,13 +1337,13 @@ mod strand_count_tests {
 
 // GLOSSARY
 // - MAX_BRISTLES: the most strands a brush can have.
-// - BristleSettings: strand mechanics (count, length, stiffness, clumping, loads).
+// - BristleSettings: strand mechanics (count, length, stiffness, clumping, loads; hold_ms, flare, dry_brush, reserve, film_ms, splatter: lift, flying white and flung ink).
 // - Settings, contact(pressure): the brush and paper settings; the footprint at a pressure.
 // - Reservoir, pressure(): the ink and water a strand holds; its pressure.
-// - Brush: the strands' geometry, advance (timed as brush.advance), clump, draw (ink drawn for a demand).
+// - Brush: the strands' geometry, advance (timed as brush.advance), clump, draw (ink drawn for a demand), hold (pressure and width kept through a fast lift: grip, girth, fray; film from contact time; travel, spent and lay of the stroke).
 // - response(words, axes): pen reading to pressure and tilt.
 // - Paper (relief, factors, observe): what the sheet asks of the paper under it.
 // - Cell, depth: one pixel's wet state; how deep its ink sits.
 // - Sample: one pen sample.
-// - Sheet: the wet sheet: new, dry, pixel, totals, strand_profile, profile, advance (sheet.tick per step), push (stamp.dab per sample), tick, deposit.
+// - Sheet: the wet sheet: new, dry, pixel, totals, strand_profile, profile, advance (sheet.tick per step), hold_brush (the nib's radius and canvas resolution), push (stamp.dab per sample), tick, deposit; thrown counts flung drops.
 // - profile: per-section timing (see profile.rs); paper: the seeded paper generator; filaments: strand tracing and splatter.

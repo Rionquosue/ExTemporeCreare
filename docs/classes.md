@@ -43,7 +43,7 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 
 ## engine/crates/ink-sim and doc (seeded paper)
 
-- `ink-sim/src/paper.rs`: the procedural Xuan generator: `PaperParams` (`set`, `entries`, `clamped`), `PaperTile` (relief, surface, `limiter_max`, `floor`), `generate`, `display`, `slope`; `FLOOR_SIGMA_MIN`, `GRAIN_SIGMA_MIN`, `DMAX_MAX`, `LOW_PCT_MIN`. `BristleSettings` gains `length` and `stiffness`.
+- `ink-sim/src/paper.rs`: the procedural Xuan generator: `PaperParams` (`set`, `entries`, `clamped`), `PaperTile` (relief, surface, `limiter_max`, `floor`), `generate`, `display`, `slope`; `FLOOR_SIGMA_MIN`, `GRAIN_SIGMA_MIN`, `DMAX_MAX`, `LOW_PCT_MIN`. `BristleSettings` gains `length`, `stiffness`, `hold_ms`, `flare`, `dry_brush`, `reserve`, `film_ms` and `splatter`; `Sheet::hold_brush`, `Brush::hold`, `Sheet::throw` and `Sheet::drop` drive the lift and the flung ink.
 - `ink-sim/src/profile.rs`: per-section timing: `Section` (`ALL`, `name`), `set_enabled`, `enabled`, `reset`, `Timer`, `time`, `Figures`, `report`.
 - `engine/src/cmd/debugprofile.rs`: the `debug.profile` command (`specs`).
 - `doc/src/paper.rs`: `PaperSheet` (a stock resolved for one seed: `relief`, `emboss_slope`); `PaperStock::seeded`, `prepare`, `sheet`; `EMBOSS_PAPER`, `EMBOSS_INK`.

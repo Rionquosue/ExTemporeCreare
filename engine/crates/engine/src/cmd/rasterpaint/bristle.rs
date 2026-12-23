@@ -34,7 +34,7 @@ impl Paper for Stock {
 
 #[derive(Clone)]
 pub(super) struct Wet {
-    sheet: Sheet,
+    pub(super) sheet: Sheet,
     paper: Stock,
     under: Arc<image::RgbaImage>,
     color: [f64; 3],
@@ -75,6 +75,13 @@ impl Wet {
         settings.drying = (0.1 + ink.drying) / 0.4;
         settings.edge = ink.dark_edge + b.wet_edges;
         settings.momentum = momentum;
+        // Ink fills the fibre valleys, so no white specks show through a loaded stroke.
+        settings.coating = 1.;
+        if settings.strands {
+            // Solid ink to a hard edge, no pale rim.
+            settings.gradient = 0.;
+            settings.pinning = 0.8;
+        }
         if let Some(w) = prior.filter(|w| {
             w.layer == layer
                 && w.color == b.color
@@ -193,6 +200,8 @@ impl Stroke {
             self.tilt = s.tilt.or(self.tilt);
             let angle = b.angle
                 + match (b.angle_from, self.tilt) {
+                    // Hairs trail the hand; a stamped tip lies along it.
+                    (AngleFrom::Direction, _) if b.bristle_count.is_some() => self.dir + std::f64::consts::FRAC_PI_2,
                     (AngleFrom::Direction, _) => self.dir,
                     (AngleFrom::Tilt, Some((x, y))) if x.hypot(y) > 0.5 => y.atan2(x),
                     _ => 0.,
@@ -231,5 +240,6 @@ impl Stroke {
     }
 }
 // GLOSSARY
+// Wet::begin maps the brush to etc_ink settings; coating hides bare pores; strands print to a hard edge (gradient, pinning). add_wet turns strands 90° from Direction so the hairs trail the hand.
 // Wet::begin, add_wet and tick are timed as wet.begin, wet.add and wet.step (etc_ink::profile).
 // Wet retains a sheet and the pixels under its wash. Stock samples document-space fibres and the seed-resolved paper sheet (relief, emboss).

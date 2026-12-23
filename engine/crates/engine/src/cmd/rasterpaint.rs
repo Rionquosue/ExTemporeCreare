@@ -569,7 +569,8 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         grown
     };
     let xf = xf * Affine::translate((x0, y0));
-    let size_scale = if locked.is_some() { 1.0 } else { resolution_of(xf) / zoom };
+    let on_screen = resolution_of(xf) / zoom;
+    let size_scale = if locked.is_some() { 1.0 } else { on_screen };
     let tail_cover = if brush.taper_out > 0.0 { vec![0.0; (w as usize) * (h as usize)] } else { Vec::new() };
     // Where water has been on the layer, which the wet ink wicks along; the splotch's own memory,
     // grown with it, takes in what this stroke's water does.
@@ -603,7 +604,10 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         && doc.images.get(&c.key).is_some_and(|blob| Arc::ptr_eq(&c.bytes, &blob.bytes)))
         .and_then(|c| c.wet.as_ref());
     let momentum = number(p, "momentum", 100.0, (0.0, 100.0), C)? / 100.0;
-    let wet = bristle::Wet::begin(&brush, &base, xf, layer, prior, momentum);
+    let mut wet = bristle::Wet::begin(&brush, &base, xf, layer, prior, momentum);
+    if let Some(wet) = &mut wet {
+        wet.sheet.hold_brush(brush.size * size_scale / 2.0, on_screen);
+    }
     let sim = brush.ink.clone().filter(|_| wet.is_none()).map(|ink| InkSim::new(ink, w, h, xf, resolution_of(xf), sources));
     Ok(Stroke {
         target,

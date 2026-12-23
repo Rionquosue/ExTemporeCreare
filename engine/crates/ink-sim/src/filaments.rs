@@ -115,7 +115,6 @@ pub(super) struct Pose {
     pub pressure: f64,
     pub dt: f64,
     pub v: [f64; 2],
-    pub unloading: f64,
     pub flow: f64,
     pub dwell: f64,
     pub transfer: f64,
@@ -135,6 +134,22 @@ pub(super) struct Contact {
     pub level: usize,
     pub height: f64,
     pub coupling: f64,
+    /// How far the hair's film has dried back, in relief units: only peaks above it take ink.
+    pub dry: f64,
+    /// Ink thickness this contact can build up to.
+    pub film: f64,
+}
+/// Repeatable value noise in 0..1, smooth over unit steps along x, independent per row.
+fn noise(x: f64, row: i64) -> f64 {
+    let hash = |k: i64| {
+        let mut h = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15u64 as i64) ^ row.wrapping_mul(0xC2B2_AE3D_27D4_EB4Fu64 as i64)) as u64;
+        h = (h ^ (h >> 31)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h = (h ^ (h >> 29)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (h >> 40) as f64 / (1u64 << 24) as f64
+    };
+    let (k, f) = (x.floor(), x - x.floor());
+    let (a, b) = (hash(k as i64), hash(k as i64 + 1));
+    a + (b - a) * f * f * (3. - 2. * f)
 }
 #[derive(Clone)]
 pub(super) struct Rod {
@@ -152,11 +167,10 @@ pub(super) struct Rod {
     clearance: f64,
     // Transverse displacement in pitches and springback within the wet tuft.
     gather: f64,
-    peel: f64,
-    travel: f64,
-    shed: f64,
     springback: f64,
     split: f64,
+    // Whether a frayed tuft has lifted this hair off the paper.
+    pub(super) gone: bool,
 }
 impl Rod {
     pub fn new(i: usize, stiffness: f64) -> Self {
@@ -175,11 +189,9 @@ impl Rod {
             reach: 0.10 * phase.sin() + 0.13 * (0.52 * phase).cos(),
             crimp: (phase * 0.83).sin(),
             gather: 0.,
-            peel: 0.,
-            travel: 0.,
-            shed: 0.,
             springback: 0.,
             split: 0.,
+            gone: false,
             clearance: (phase * 1.38).cos(),
         }
     }
@@ -295,10 +307,6 @@ impl Brush {
             first = end;
         }
     }
-    /// How frayed the tuft is now: the hairs' mean split, 0 (one body) to 1.
-    fn fray(&self) -> f64 {
-        self.rods.iter().map(|r| r.split).sum::<f64>() / self.rods.len().max(1) as f64
-    }
     fn solve_rods(&mut self, q: Pose, depth: f64) {
         let n = self.rods.len();
         let pitch = 2. * q.r * q.aspect / n as f64;
@@ -311,13 +319,6 @@ impl Brush {
         let scale = 1. / (0.65 + vx.hypot(vy));
         let transverse = (vy * q.cs - vx * q.sn) * scale;
         let axial = (vx * q.cs + vy * q.sn) * scale;
-        let speed = vx.hypot(vy);
-        // Blend in the current sweep: the hydraulic velocity alone lags a short flick.
-        let sweep = q.v[0].hypot(q.v[1]);
-        // A fast translation alone cannot fling ink from a compressed tuft.
-        let fast = q.unloading * ((0.65 * sweep + 0.35 * speed - 1.6) / 2.4).clamp(0., 1.);
-        let c = axial / (speed.max(1e-6) * scale);
-        let d = transverse / (speed.max(1e-6) * scale);
         let light = (1. - q.pressure).clamp(0., 1.);
         self.bend_bundles(q, transverse, axial);
         self.gather_tufts(
@@ -325,7 +326,7 @@ impl Brush {
             relaxation,
             recoil + light * (0.50 * transverse.abs() + 0.35 * axial.abs()),
         );
-        let fray = self.fray();
+        let flare = self.mechanics.flare * self.fray;
         for (i, rod) in self.rods.iter_mut().enumerate() {
             let wet = (self.rows[i][0].water / self.rows[i][0].cap).clamp(0., 1.);
             let [side, layer] = rod.section;
@@ -345,64 +346,20 @@ impl Brush {
             let compliance = (1. + 0.55 * lay) / (0.6 + rod.stiffness);
             let len = self.mechanics.length.max(0.1);
             let flex = q.r * len * compliance * (0.055 + 0.20 * rod.split);
-            // On a fast lift, contact rolls from belly to isolated tips.
-            // Exposed hairs lift first. The core continues feeding the
-            // centre of the stroke until pressure falls away.
-            let rim = side.hypot(layer);
-            let exposed = (0.08 + 1.3 * rim).min(1.);
-            // Short exposed lengths stay stiffer under the same drag.
-            let free_length = q.r * len / (q.r * len + 18.);
-            let target = (free_length * exposed * speed / (speed + 0.9)
-                * (release * 8.0 * (1. + 0.35 * layer + 0.22 * lay)))
-                .clamp(0., 1.);
-            if !rod.initialized {
-                rod.peel = 0.;
-                rod.travel = 0.;
-            }
-            rod.travel += sweep * q.dt;
-            let flick = fast * (release * 4. + 0.38 * rim * light).min(1.);
-            let target = target.max(flick * (0.63 + 0.49 * rim)).min(1.);
-            let tau = if target > rod.peel {
-                6. / (1. + 3. * fast)
-            } else {
-                21.
-            };
-            let previous = rod.peel;
-            rod.peel += (target - rod.peel) * (1. - (-q.dt / tau).exp());
-            // Only a fraction of the peripheral hairs carry a free bead;
-            // a frayed tuft has more separate tips to throw one.
-            let threshold = 0.53 + 0.11 * rod.reach;
-            let exposed_fraction = (22. / n as f64 * (0.5 + 1.5 * fray)).min(1.);
-            rod.shed = if previous < threshold
-                && rod.peel >= threshold
-                && flick > 0.6
-                && rim > 0.52
-                && ((i as f64 + 1.) * 0.61803399).fract() < exposed_fraction
-            {
-                flick
-            } else {
-                0.
-            };
-            let peel = rod.peel * rod.peel * (3. - 2. * rod.peel);
-            // Exposed tips skip across the relief. Phase follows distance, not dabs.
-            let skip = (rod.travel * (0.22 + 0.12 * rod.stiffness) + 5. * rod.crimp).sin();
-            let scatter = fast * rim * peel.sqrt();
             let buckle = (-axial).max(0.) * light;
-            let (mut tip_across, mut tip_along) = (0., 0.);
             for (j, pt) in rod.rest.iter_mut().enumerate() {
                 let f = j as f64 / 9.;
                 let free = 1. - f;
                 let t = (j as f64 / 5.).min(1.);
                 let reach = rod.reach * (0.20 + release * 1.35 + 0.20 * outer) + extension;
-                // As the shaft stands up the bent ends spring back underneath it.
-                let recovery = peel * free * free * q.r * (0.56 + 0.29 * rod.crimp + 0.18 * layer);
-                let along = recovery + q.r * (0.12 * layer + bundle.bend[1] * free * free)
+                let along = q.r * (0.12 * layer + bundle.bend[1] * free * free)
                     - axial * flex * free * free
                     + q.r * half * ((2. * t - 1.) * 0.89 * len + 0.18 - reach * (1. - t).powi(2));
                 let mut across =
                     side * q.aspect * q.r * (0.85 + outer * spread) * (1. - 0.5 * f * f);
                 across += q.r * q.aspect * bundle.bend[0] * free * free;
-                across += peel * q.r * free * free * (side * 0.45 + 0.17 * lay);
+                // Tips released by a fast lift flick outwards in their tufts.
+                across += flare * q.r * q.aspect * free * free * (side + 0.35 * lay);
                 across += pitch * free * (clump * 0.55 + rod.gather);
                 across += rod.crimp * q.r * free * free * (0.012 + 0.02 * release);
                 across += free
@@ -413,11 +370,8 @@ impl Brush {
                 // curves upwards towards the ferrule. Shorter hairs lift first.
                 let heel =
                     3.94 + 0.43 * depth * compressed - rod.split * (1.45 + 0.75 * lay) + 0.13 * lay;
-                let heel = heel * (1. - peel).powi(2);
                 let rise = (j as f64 - heel).max(0.);
-                let z = scatter * (-0.95 + 3.5 * skip + 2. * t)
-                    + peel * (0.72 + 1.1 * rod.clearance - 0.7 * lay + 4.0 * t)
-                    + layer * (0.19 + light * 0.82 + f * f * f * q.r * 0.16)
+                let z = layer * (0.19 + light * 0.82 + f * f * f * q.r * 0.16)
                     + rise * rise * q.r * 0.089
                     - 0.55
                     - 0.62 * compressed
@@ -426,26 +380,6 @@ impl Brush {
                     + 0.35 * (1. - wet)
                     + light * (rod.split + buckle * 0.45) * (1. - lay) * (0.20 + 0.39 * t)
                     + rod.split * (0.05 + 0.45 * t + rod.clearance * 0.4);
-                // Flexible ends comb into the sweep. Reduce the transverse
-                // projection of the contact segment relative to its own tip.
-
-                let comb = (peel * 1.55).min(0.96) * free;
-                let cross = if j == 0 {
-                    0.
-                } else {
-                    (across - tip_across) * c - (along - tip_along) * d
-                };
-                if j == 0 {
-                    tip_across = across;
-                    tip_along = along;
-                }
-                let slip = scatter
-                    * q.r
-                    * free
-                    * free
-                    * (0.53 * rod.crimp + 0.42 * side + 1.25 * rod.crimp.powi(9));
-                let along = along + (comb * cross - slip) * d;
-                let across = across - (comb * cross - slip) * c;
                 *pt = [
                     q.x + along * q.cs - across * q.sn,
                     q.y + along * q.sn + across * q.cs,
@@ -483,56 +417,71 @@ impl Brush {
 }
 
 impl Sheet {
-    // A loaded tip can shed a bead as it springs clear. Project its short
-    // flight in the current travel direction, then use normal paper transfer
-    // so every drop is debited to the originating tip.
-    /// A peeled hair throws its bead(s) ahead of the tip: more, farther apart and
-    /// wider with a faster flick (`strength`, the speed it was flung at) and a more
-    /// frayed tuft (this hair's split and the tuft's).
-    fn shed(&mut self, q: Pose, p: &mut impl Paper, i: usize, strength: f64) {
+    /// Hair `i` springs off the paper and throws its tip ink ahead along the stroke: mostly
+    /// fine drops, now and then a heavy one with satellites, stretched along the flight, or a
+    /// thread that lands as a line before surface tension can break it.
+    fn throw(&mut self, q: Pose, p: &mut impl Paper, i: usize) {
         let _t = crate::profile::time(crate::profile::Section::Splatter);
-        let r = &self.brush.rods[i];
         let speed = q.v[0].hypot(q.v[1]);
-        let tip = self.brush.rows[i][0];
+        let (rod, tip) = (&self.brush.rods[i], self.brush.rows[i][0]);
         let wet = (tip.water / tip.cap).clamp(0., 1.);
-        let [side, depth] = r.section;
-        let seed = (r.crimp + 1.) * 0.5;
-        let fray = (0.5 * r.split + 0.5 * self.brush.fray()).clamp(0., 1.);
-        let fling = ((speed - 1.6) / 4.).clamp(0., 1.);
-        let flight = (5. + 10. * seed) * strength * (5.5 / speed).min(1.) * (0.8 + 0.5 * fling);
-        let spread = (side + 0.45 * r.clearance) * 0.65 * (1. + 1.2 * fray);
-        let radius = (0.52 + 2.6 * depth.abs().powi(2)) * wet * (speed / 4.).min(1.);
-        let beads = 1 + (3. * strength * fling.max(0.25) * fray).round() as usize;
-        let node = r.node[0];
-        for b in 0..beads {
-            // Correlated, repeatable scatter along and across the throw.
-            let k = ((i as f64 + 1.) * 0.754877666 + b as f64 * 0.569840291).fract();
-            let reach = flight * if beads > 1 { 0.45 + 1.1 * k } else { 1. };
-            let across = spread + (k - 0.5) * 0.5 * fray;
-            let x = node[0] + reach * (q.v[0] - across * q.v[1]);
-            let y = node[1] + reach * (q.v[1] + across * q.v[0]);
-            let radius = radius * if b == 0 { 1. } else { 0.85 - 0.4 * k };
-            self.bead(q, p, i, x, y, radius);
+        let key = i as f64 * 7. + 0.5;
+        let stroke = self.stroke as i64;
+        let rnd = |k: i64| noise(key.floor(), k * 1013 + stroke);
+        let (side, node) = (rod.section[0], rod.node[0]);
+        let dir = [q.v[0] / speed, q.v[1] / speed];
+        let aim = side * 0.38 + (rnd(1) - 0.5) * 0.35;
+        let len = (1. + aim * aim).sqrt();
+        let dir = [(dir[0] - aim * dir[1]) / len, (dir[1] + aim * dir[0]) / len];
+        let force = (speed / 5.).min(1.6);
+        let reach = q.r * (0.35 + 2.4 * rnd(2).powi(2)) * force;
+        let radius = (q.r * (0.014 + 0.13 * rnd(3).powi(3)) * wet.max(0.4)).max(0.8);
+        let thread = rnd(4) < 0.35;
+        let radius = if thread { radius.min((q.r * 0.022).max(0.7)) } else { radius };
+        let heavy = (radius / (q.r * 0.06)).min(1.);
+        let length = radius * if thread { 14. + 46. * rnd(5) } else { (0.3 + 2.4 * rnd(5) * (1. - 0.8 * heavy)) * force };
+        let at = |d: f64, side: f64| [node[0] + dir[0] * d - dir[1] * side, node[1] + dir[1] * d + dir[0] * side];
+        self.drop(q, p, i, at(reach, 0.), at(reach + length, 0.), radius);
+        // Heavier drops shed satellites past and beside where they land.
+        for k in 0..(radius / q.r / 0.022) as i64 {
+            let far = reach + length + radius * (1.6 + 5. * rnd(10 + 3 * k));
+            let off = radius * (rnd(11 + 3 * k) - 0.5) * 6.;
+            let small = (radius * (0.12 + 0.25 * rnd(12 + 3 * k))).max(0.5);
+            self.drop(q, p, i, at(far, off), at(far + small, off), small);
         }
+        self.thrown += 1;
     }
 
-    /// One ink bead of `radius` at (`x`, `y`) from hair `i`.
-    fn bead(&mut self, q: Pose, p: &mut impl Paper, i: usize, x: f64, y: f64, radius: f64) {
-        if radius <= 0. || x < -radius || y < -radius {
-            return;
-        }
-        for yy in (y - radius - 1.).max(0.) as usize..((y + radius + 1.) as usize).min(self.height) {
-            for xx in (x - radius - 1.).max(0.) as usize..((x + radius + 1.) as usize).min(self.width) {
-                let dx = xx as f64 + 0.5 - x;
-                let dy = yy as f64 + 0.5 - y;
-                let mask = (radius + 0.5 - dx.hypot(dy)).clamp(0., 1.) * q.flow;
+    /// Ink landed from `a` (thin tail) to `b` (round head of `radius`).
+    fn drop(&mut self, q: Pose, p: &mut impl Paper, i: usize, a: [f64; 2], b: [f64; 2], radius: f64) {
+        // The belly feeds the drop once the tip has run out.
+        let row = &self.brush.rows[i];
+        let level = (0..row.len()).fold(0, |a, j| if row[j].water > row[a].water { j } else { a });
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let pad = 2. * radius + 1. + 0.03 * d[0].hypot(d[1]);
+        let span = (d[0] * d[0] + d[1] * d[1]).max(1e-9);
+        let range = |lo: f64, hi: f64, end: usize| (lo - pad).max(0.) as usize..((hi + pad).max(0.) as usize + 1).min(end);
+        for yy in range(a[1].min(b[1]), a[1].max(b[1]), self.height) {
+            for xx in range(a[0].min(b[0]), a[0].max(b[0]), self.width) {
+                let (x, y) = (xx as f64 + 0.5 - a[0], yy as f64 + 0.5 - a[1]);
+                let t = ((x * d[0] + y * d[1]) / span).clamp(0., 1.);
+                // A long thread bows in flight and necks into beads; a drop trails a thin tail.
+                let long = span.sqrt() / radius;
+                let (edge, bow) = if long > 8. {
+                    let neck = noise(t * long / 5., i as i64 + 977 * self.stroke as i64);
+                    ((radius * (4. * t * (1. - t)).sqrt() * (2.2 * neck - 0.35)).max(-0.5), 0.12 * (t - t * t))
+                } else {
+                    (radius * (0.25 + 0.75 * t.sqrt()), 0.)
+                };
+                let off = (x - t * d[0] + bow * d[1]).hypot(y - t * d[1] - bow * d[0]);
+                let mask = (edge + 0.5 - off).clamp(0., 1.);
                 if mask > 0. {
                     self.deposit(
                         Contact {
                             xx,
                             yy,
-                            rx: dx,
-                            ry: dy,
+                            rx: 0.,
+                            ry: 0.,
                             u: 0.,
                             v: 0.,
                             mask,
@@ -540,9 +489,11 @@ impl Sheet {
                             dwell: 0.,
                             transfer: q.transfer,
                             hair: i,
-                            level: 0,
-                            height: -0.55,
-                            coupling: 1.4,
+                            level,
+                            height: -2.,
+                            coupling: 2.,
+                            dry: 0.,
+                            film: 2.2,
                         },
                         p,
                     );
@@ -562,24 +513,44 @@ impl Sheet {
         let n = self.brush.rods.len();
         let m = self.brush.mechanics;
         let pitch = 2. * q.r * q.aspect / n as f64;
+        let speed = q.v[0].hypot(q.v[1]);
+        let film_load = self.brush.film;
+        let (fray, along_stroke, stroke) = (self.brush.fray, self.brush.travel, self.stroke as i64);
+        let unit = self.brush.unit;
+        // Share of the brush running dry: a film too thin to wet the hollows
+        // breaks up, a light touch rides the peaks, a spent belly feeds neither.
+        let rush = ((1.35 - film_load) / 0.95).clamp(0., 1.);
+        let light = (1. - q.pressure / 0.6).clamp(0., 1.);
+        let spent = (self.brush.spent - 0.25).clamp(0., 1.);
+        let dryness = m.dry_brush * (0.62 * rush + 0.15 * light + 0.75 * spent) / self.settings.load.max(0.1).sqrt();
         // Lower fibres touch the paper before upper fibres can take
         // the remaining unpainted fraction. Use precomputed material order.
-        let speed_factor = q.unloading * ((q.v[0].hypot(q.v[1]) - 1.6) / 2.4).clamp(0., 1.);
         for rank in 0..n {
             let i = self.brush.contact_order[rank];
-            // Retain subpixel trails from the fastest lifted hairs.
-            let cutoff =
-                (0.67 - 0.60 * self.brush.rods[i].peel * speed_factor) * q.flow * pitch.min(1.);
-            let shed = self.brush.rods[i].shed;
-            if shed > 0. {
-                self.shed(q, p, i, shed);
-            }
-            let side = self.brush.rods[i].section[0];
             let saturation = self.brush.bundles[self.brush.rods[i].bundle].saturation;
+            let cutoff = 0.67 * q.flow * pitch.min(1.);
+            let side = self.brush.rods[i].section[0];
+            // Hairs leave a frayed tuft in strands of neighbours, each at its own height.
+            let strand = 0.7 * noise(side * 4.2 + 9., stroke) + 0.3 * noise(side * 15. + 40., stroke);
+            let leave = (0.52 + 1.05 * (strand - 0.5) + 0.26 * (1. - side * side)).clamp(0.12, 0.97);
+            let rod = &mut self.brush.rods[i];
+            if fray > leave {
+                let sprung = !rod.gone;
+                rod.gone = true;
+                if sprung && speed > 2.2 && noise(i as f64, stroke * 31 + 7) < m.splatter * 64. / n as f64 * (speed / 5.).min(1.5) {
+                    self.throw(q, p, i);
+                }
+                continue;
+            }
+            rod.gone = false;
+            // Outer hairs hold less and dry first; a starved hair opens gaps, never a paler film.
             let outer = side.powi(4);
+            let dryness = dryness + m.dry_brush * 0.35 * outer * (1. - m.outer_flow) * rush;
+            // A full film floods the hollows.
+            let full = 0.6 * saturation * (1. - 2. * dryness).max(0.);
+            let dryness = dryness + m.dry_brush * 0.8 * (1. - (leave - fray) / 0.45).clamp(0., 1.) * fray.min(0.5) * 2.;
             let bridge = self.brush.bridges[i].max(self.brush.bridges[i + 1]);
             let width = pitch
-                * (1. - 0.72 * self.brush.rods[i].peel.powi(2))
                 * (0.27 + 0.88 * saturation)
                 * (1. - 0.52 * self.brush.rods[i].split)
                 * (m.contact_radius + 0.10 * q.pressure)
@@ -588,9 +559,10 @@ impl Sheet {
             // Lower bundles take more of the normal load; the reservoir
             // still limits each hair independently.
             let bearing = (q.pressure - self.brush.rods[i].section[1] * 0.48).clamp(0., 1.);
-            let coupling =
-                (1. + 0.19 * bearing) * (1. + 0.10 * bridge) * (1. - outer * (1. - m.outer_flow));
+            let coupling = (1. + 0.19 * bearing) * (1. + 0.10 * bridge);
             for j in 0..9 {
+                let held = self.brush.rows[i][j];
+                let dryness = dryness + m.dry_brush * (1. - 3. * held.water / held.cap.max(1e-9)).max(0.);
                 let rod = &self.brush.rods[i];
                 let a = rod.node[j];
                 let b = rod.node[j + 1];
@@ -623,6 +595,11 @@ impl Sheet {
                     let y1 = ((start[1].max(end[1]) + pad).ceil() as usize).min(self.height);
                     for yy in y0..y1 {
                         for xx in x0..x1 {
+                            // A spot that has all the ink this speed leaves takes no more.
+                            let cell = &self.cells[self.index(xx, yy)];
+                            if cell.stroke == self.stroke && cell.coverage as f64 > film_load - 0.03 {
+                                continue;
+                            }
                             let dx = xx as f64 + 0.5 - start[0];
                             let dy = yy as f64 + 0.5 - start[1];
                             let along = nx * dx + ny * dy;
@@ -636,7 +613,8 @@ impl Sheet {
                             }
                             let u = j as f64 + f;
                             let half = width * (0.42 + 0.58 * (u / 1.75).min(1.));
-                            let lateral = (nx * dy - ny * dx).abs();
+                            let offset = nx * dy - ny * dx;
+                            let lateral = offset.abs();
                             let cross = ((half + 0.5 - lateral) * m.gap_loss / 2.5)
                                 .clamp(0., (2. * half).min(1.));
                             if cross <= 0. {
@@ -653,8 +631,20 @@ impl Sheet {
                             if mask < 1e-5 {
                                 continue;
                             }
-                            let rx = (xx as f64 + 0.5 - q.x) / q.r;
-                            let ry = (yy as f64 + 0.5 - q.y) / q.r;
+                            // Gaps follow the hairs: streaks fixed across the tuft that open
+                            // and close along the stroke.
+                            let (px, py) = (xx as f64 + 0.5 - q.x, yy as f64 + 0.5 - q.y);
+                            let dry = if dryness > 0.02 {
+                                let lane = ((side + offset / (q.r * q.aspect)) * 42.).floor() as i64;
+                                let place = along_stroke + (px * q.sn - py * q.cs) / unit;
+                                let tuft = noise(lane as f64 / 9. + 300., stroke);
+                                let film = 0.30 * noise(0.5, lane + stroke * 512) + 0.40 * noise(place / 60. + (lane % 17) as f64 * 0.37, lane + stroke * 512 + 77) + 0.30 * tuft;
+                                3.0 * ((dryness - (film - 0.5) * 1.7 - 0.5) * 5.).clamp(0., 1.) - full
+                            } else {
+                                -full
+                            };
+                            let rx = px / q.r;
+                            let ry = py / q.r;
                             let level = j + usize::from(f > 0.5);
                             self.deposit(
                                 Contact {
@@ -672,6 +662,8 @@ impl Sheet {
                                     level,
                                     height,
                                     coupling,
+                                    dry,
+                                    film: film_load,
                                 },
                                 p,
                             );
@@ -694,7 +686,7 @@ mod tests {
                 let mut point = sample(24. + 6. * i as f64, pressure, 80. + dt * i as f64);
                 point.radius = 24. * pressure.sqrt();
                 s.push(point, i == 0, &mut Flat, &TIP);
-                drops += s.brush.rods.iter().filter(|r| r.shed > 0.).count();
+                drops = s.thrown;
             }
             assert_eq!(drops > 0, dt == 1.);
             for k in 0..2 {
@@ -869,10 +861,10 @@ mod tests {
 // GLOSSARY
 // - Bundle: a group of hairs bending together. Brush::pack, mix_bases, bend_bundles: lay out, share ink between, and bend bundles.
 // - delta, add, length, mix: 2-D vector helpers. Pose: the brush pose for one solve. Contact: one hair-paper contact for deposit.
-// - Rod: one hair (nodes, stiffness, split, peel, shed bead strength); Rod::new, integrate.
-// - Brush::gather_tufts: hairs clump and split as the tuft unloads. fray: the tuft's mean split (0 one body .. 1 frayed).
-// - Brush::solve_rods: per-hair bend, peel and shedding (more hairs shed from a frayed tuft).
-// - Sheet::shed: a peeled hair's splatter, beads by flick speed and fray (timed as strands.splatter). bead: one bead deposited.
+// - noise: repeatable value noise. Contact.dry: how far the film dried back; Contact.film: the ink a contact builds up to.
+// - Rod: one hair (nodes, stiffness, split, gone: lifted by a frayed tuft); Rod::new, integrate.
+// - Brush::gather_tufts: hairs clump and split as the tuft unloads. Brush::solve_rods: per-hair bend and outward flare.
+// - Sheet::throw: a hair springing off the paper flings drops, satellites or a thread (timed as strands.splatter). Sheet::drop: one of them inked.
 // - trace_filaments is timed as strands.trace (crate::profile).
-// - Sheet::trace_filaments: the hairs' contacts painted into the sheet.
+// - Sheet::trace_filaments: the hairs' contacts painted into the sheet; dry or starved hairs open paper-fixed lanes.
 // - tests: flick shedding, lift tracks, bundle loading and bending, reservoirs.
