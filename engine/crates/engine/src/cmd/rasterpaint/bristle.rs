@@ -61,7 +61,8 @@ impl Wet {
         settings.bristles.count = b.bristle_count.unwrap_or(settings.bristles.count);
         settings.bristles.length = b.bristle_length;
         settings.bristles.stiffness = b.bristle_stiffness;
-        settings.bristles.spacing = b.bristle_spacing;
+        // The closest spacing is an unbroken stroke.
+        settings.bristles.spacing = if b.spacing > 0.01 { b.spacing } else { 0. };
         settings.strands = b.bristle_count.is_some() || std::env::var("ETC_INK_STRANDS").as_deref() == Ok("1");
         settings.split_tufts = std::env::var("ETC_SPLIT_TUFTS").as_deref() == Ok("1");
         settings.load = ink.load / 0.6;

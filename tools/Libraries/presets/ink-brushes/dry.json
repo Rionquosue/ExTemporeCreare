@@ -1,8 +1,8 @@
 {
   "hardness": 100,
-  "spacing": 200,
+  "spacing": 1,
   "roundness": 70,
-  "waterLoad": 45,
+  "waterLoad": 30,
   "inkLoad": 100,
   "bristleCount": 64,
   "bristleLength": 100,

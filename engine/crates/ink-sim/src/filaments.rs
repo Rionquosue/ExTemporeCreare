@@ -501,7 +501,9 @@ impl Sheet {
             }
         }
     }
-    pub(super) fn trace_filaments(&mut self, q: Pose, p: &mut impl Paper) {
+    /// Move the hairs to `q` and mark the paper: along the whole way there, or only at `stamps`
+    /// (shares of the way).
+    pub(super) fn trace_filaments(&mut self, q: Pose, stamps: Option<&[f64]>, p: &mut impl Paper) {
         let _t = crate::profile::time(crate::profile::Section::Strands);
         // Local y is the direction of the free ends, local x spans the bundle.
         let axis = Pose {
@@ -543,6 +545,9 @@ impl Sheet {
                 continue;
             }
             rod.gone = false;
+            if stamps.is_some_and(|s| s.is_empty()) {
+                continue;
+            }
             // Outer hairs hold less and dry first; a starved hair opens gaps, never a paler film.
             let outer = side.powi(4);
             let dryness = dryness + m.dry_brush * 0.35 * outer * (1. - m.outer_flow) * rush;
@@ -577,8 +582,8 @@ impl Sheet {
                 let steps = (travel(a, old_a).max(travel(b, old_b)) / 1.4)
                     .ceil()
                     .clamp(1., 12.) as usize;
-                for step in 1..=steps {
-                    let t = step as f64 / steps as f64;
+                for step in 0..stamps.map_or(steps, |s| s.len()) {
+                    let t = stamps.map_or((step + 1) as f64 / steps as f64, |s| s[step]);
                     let start = mix(old_a, a, t);
                     let end = mix(old_b, b, t);
                     let d = delta(end, start);
@@ -635,13 +640,6 @@ impl Sheet {
                             // and close along the stroke.
                             let (px, py) = (xx as f64 + 0.5 - q.x, yy as f64 + 0.5 - q.y);
                             let lane = ((side + offset / (q.r * q.aspect)) * 42.).floor() as i64;
-                            // Spaced hairs leave whole lanes bare; close ones shut the gaps of a dry brush.
-                            // They lie fixed across the tuft; its outermost hairs keep the full width.
-                            let across = (px * q.cs + py * q.sn) / (q.r * q.aspect);
-                            if m.spacing > 1. && across.abs() < 0.9 && noise(across * 11. + 700., stroke) > 0.15 + 0.85 / m.spacing {
-                                continue;
-                            }
-                            let dryness = dryness * m.spacing.min(1.);
                             let dry = if dryness > 0.02 {
                                 let place = along_stroke + (px * q.sn - py * q.cs) / unit;
                                 let tuft = noise(lane as f64 / 9. + 300., stroke);
@@ -873,5 +871,5 @@ mod tests {
 // - Brush::gather_tufts: hairs clump and split as the tuft unloads. Brush::solve_rods: per-hair bend and outward flare.
 // - Sheet::throw: a hair springing off the paper flings drops, satellites or a thread (timed as strands.splatter). Sheet::drop: one of them inked.
 // - trace_filaments is timed as strands.trace (crate::profile).
-// - Sheet::trace_filaments: the hairs' contacts painted into the sheet; dry or starved hairs open paper-fixed lanes, widely spaced ones lanes fixed across the tuft (spacing), and dry ones miss the hollows of sized paper (tooth).
+// - Sheet::trace_filaments: the hairs' contacts painted into the sheet, swept or only at the stamps due (spacing); dry or starved hairs open paper-fixed lanes, and dry ones miss the hollows of sized paper (tooth).
 // - tests: flick shedding, lift tracks, bundle loading and bending, reservoirs.

@@ -49,7 +49,8 @@ pub struct BristleSettings {
     pub film_ms: f64,
     /// Share of the hairs that throw ink as they spring off the paper in a fast lift.
     pub splatter: f64,
-    /// Room between the hairs' marks: wider opens bare streaks between them. 1 is neutral.
+    /// Distance between the tuft's stamps along the stroke, as a share of its width there. 0 sweeps it over
+    /// the paper without a break.
     pub spacing: f64,
     /// How far a hair running dry lifts off the paper's hollows. 0 is neutral.
     pub tooth: f64,
@@ -85,7 +86,7 @@ impl Default for BristleSettings {
             reserve: 9.,
             film_ms: 83.,
             splatter: 0.12,
-            spacing: 1.0,
+            spacing: 0.,
             tooth: 0.,
         }
     }
@@ -251,6 +252,8 @@ struct Brush {
     fray: f64,
     travel: f64,
     spent: f64,
+    // Sheet pixels left until the next stamp.
+    next: f64,
     // Ink a spot can take from this pass, in full loads, from how long hairs stay on it.
     film: f64,
     // Direction the tuft lies in, following the hand.
@@ -277,6 +280,18 @@ impl Brush {
         let contact = (self.girth / self.unit + 40.) / pace.max(0.05);
         self.film = 0.3 + 1.9 * (1. - (-contact / m.film_ms.max(1.)).exp());
         self.spent += self.film * speed * dt / (self.girth / self.unit + 100.) / m.reserve.max(0.1);
+    }
+    /// The stamps due over the next `ds` sheet pixels by a tuft `size` wide, as shares of that way.
+    /// The first falls where the pen comes down.
+    fn stamps(&mut self, ds: f64, size: f64) -> Vec<f64> {
+        let every = (self.mechanics.spacing * size).max(0.5);
+        let mut due = vec![];
+        while self.next <= ds {
+            due.push(if ds > 0. { self.next / ds } else { 1. });
+            self.next += every;
+        }
+        self.next -= ds;
+        due
     }
     fn geometry(&mut self) {
         let count = self.rows.len();
@@ -893,7 +908,7 @@ impl Sheet {
                 rod.gone = false;
             }
             (self.brush.grip, self.brush.girth, self.brush.fray) = (0., 0., 0.);
-            (self.brush.travel, self.brush.spent) = (0., 0.);
+            (self.brush.travel, self.brush.spent, self.brush.next) = (0., 0., 0.);
             self.brush.advance(
                 (b.time
                     - if s.strands {
@@ -959,9 +974,12 @@ impl Sheet {
             let (ratio, transfer) = s.contact(pressure);
             let mut r = ((a.radius + (b.radius - a.radius) * t) * ratio).max(0.5);
             let mut pressure = pressure;
+            let share = self.tapered + (self.taper - self.tapered) * t;
+            // Stamps close up as the tuft tapers, so none stands alone at the stroke's tip.
+            let stamps = (s.strands && s.bristles.spacing > 0.).then(|| self.brush.stamps(dx.hypot(dy) / n as f64, 2. * r * share));
             if s.strands {
                 self.brush.hold(dt / n as f64, pressure, r, hand[0].hypot(hand[1]));
-                (pressure, r) = (self.brush.grip, (self.brush.girth * (self.tapered + (self.taper - self.tapered) * t)).max(0.5));
+                (pressure, r) = (self.brush.grip, (self.brush.girth * share).max(0.5));
             }
             {
                 let _t = profile::time(profile::Section::BrushAdvance);
@@ -1002,6 +1020,7 @@ impl Sheet {
                             dwell,
                             transfer,
                         },
+                        stamps.as_deref(),
                         p,
                     );
                 } else {
@@ -1404,7 +1423,7 @@ mod strand_count_tests {
 
 // GLOSSARY
 // - MAX_BRISTLES: the most strands a brush can have.
-// - BristleSettings: strand mechanics (count, length, stiffness, clumping, loads; hold_ms, flare, dry_brush, reserve, film_ms, splatter: lift, flying white and flung ink; spacing: room between marks; tooth: how much a dry hair misses the paper's hollows).
+// - BristleSettings: strand mechanics (count, length, stiffness, clumping, loads; hold_ms, flare, dry_brush, reserve, film_ms, splatter: lift, flying white and flung ink; spacing: distance between stamps, placed by Brush::stamps; tooth: how much a dry hair misses the paper's hollows).
 // - Settings, contact(pressure): the brush and paper settings (runs: how much the wet front follows the fibres); the footprint at a pressure.
 // - Reservoir, pressure(): the ink and water a strand holds; its pressure.
 // - Brush: the strands' geometry, advance (timed as brush.advance), clump, draw (ink drawn for a demand), hold (pressure and width kept through a fast lift: grip, girth, fray; film from contact time; travel, spent and lay of the stroke).

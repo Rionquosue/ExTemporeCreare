@@ -37,7 +37,7 @@ fun InkBrushToolSettingsPanel(tool: InkBrushTool, engine: EngineBridge, onResult
             presets.all.firstOrNull { it.id == id }?.let { set(it.settings) }
         }
         SettingSlider("Hardness", s.hardness, 0.0, 100.0, "%", { set(s.copy(hardness = it)) }, whole = true)
-        SettingSlider("Spacing", s.spacing, 25.0, 400.0, "%", { set(s.copy(spacing = it)) }, curve = 2.0, whole = true)
+        SettingSlider("Spacing", s.spacing, 1.0, 1000.0, "%", { set(s.copy(spacing = it)) }, curve = 2.0, whole = true)
         SettingSlider("Roundness", s.roundness, 5.0, 100.0, "%", { set(s.copy(roundness = it)) }, whole = true)
         SettingSlider("Water load", s.waterLoad, 1.0, 100.0, "%", { set(s.copy(waterLoad = it)) }, whole = true)
         SettingSlider("Ink load", s.inkLoad, 0.0, 100.0, "%", { set(s.copy(inkLoad = it)) }, whole = true)

@@ -5,8 +5,8 @@ import org.json.JSONObject
 
 /**
  * The Ink Brush's settings. [size] is the dial's (0.5 to 5000 screen pixels). The brush: how hard
- * its edge is ([hardness], percent), the room between its bristles' marks ([spacing], percent, 25 to
- * 400), how round the tuft is ([roundness], percent, 5 to 100), the water it carries ([waterLoad],
+ * its edge is ([hardness], percent), the distance between its stamps ([spacing], percent of its
+ * size, 1 to 1000; 1 is an unbroken stroke), how round the tuft is ([roundness], percent, 5 to 100), the water it carries ([waterLoad],
  * percent, from 1) and the ink in that water ([inkLoad], percent), and its bristles: [bristleCount]
  * (1 to 512), [bristleLength] and [bristleStiffness] (percent, 25 to 300).
  *
@@ -19,7 +19,7 @@ import org.json.JSONObject
 data class InkBrushToolSettings(
     val size: Double = 40.0,
     val hardness: Double = 100.0,
-    val spacing: Double = 100.0,
+    val spacing: Double = 1.0,
     val roundness: Double = 70.0,
     val waterLoad: Double = 70.0,
     val inkLoad: Double = 80.0,
@@ -59,7 +59,7 @@ data class InkBrushToolSettings(
             return InkBrushToolSettings(
                 size = value("size", d.size, 0.5, 5000.0),
                 hardness = value("hardness", d.hardness),
-                spacing = value("spacing", d.spacing, 25.0, 400.0),
+                spacing = value("spacing", d.spacing, 1.0, 1000.0),
                 roundness = value("roundness", d.roundness, 5.0),
                 waterLoad = value("waterLoad", d.waterLoad, 1.0),
                 inkLoad = value("inkLoad", d.inkLoad),
@@ -78,5 +78,5 @@ data class InkBrushToolSettings(
 }
 
 // GLOSSARY
-// - InkBrushToolSettings: size (screen px, set on the dial), hardness, spacing (room between bristles), roundness, waterLoad, inkLoad, bristleCount, bristleLength, bristleStiffness; dynamics: speedThinning, speedFlow, taperIn, taperOut, streamline, pressureOpacity.
+// - InkBrushToolSettings: size (screen px, set on the dial), hardness, spacing (distance between stamps), roundness, waterLoad, inkLoad, bristleCount, bristleLength, bristleStiffness; dynamics: speedThinning, speedFlow, taperIn, taperOut, streamline, pressureOpacity.
 // - toJson(), fromJson(json): the settings as JSON, defaults for what is missing.

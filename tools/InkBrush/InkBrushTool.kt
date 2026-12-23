@@ -19,7 +19,7 @@ class InkBrushTool(store: ToolSettingsStore) : RasterStrokeTool<InkBrushToolSett
             .put("grain", "paper").put("grainStrength", PAPER_GRAIN)
             .put("size", s.size)
             .put("hardness", s.hardness)
-            .put("bristleSpacing", s.spacing)
+            .put("spacing", s.spacing)
             .put("tipRoundness", s.roundness)
             // The engine's names: its inkLoad is the water, inkDensity the ink in it.
             .put("inkLoad", s.waterLoad)
