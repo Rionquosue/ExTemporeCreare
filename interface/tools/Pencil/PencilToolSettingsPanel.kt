@@ -16,20 +16,20 @@ import com.extemporecreare.app.ui.tools.SettingSlider
 import com.extemporecreare.app.ui.tools.ToolSettingsWindow
 
 /**
- * The Pencil tool's settings window: mode, size and hardness; the tip (cone or mechanical) and, for
+ * The Pencil tool's settings window: mode and hardness; the tip (cone or mechanical) and, for
  * a cone, how sharp it is; and the paper grain's scale and strength. Each change is saved and applied
- * through [PencilTool.update]; [onResult] shows its errors.
+ * through [PencilTool.update]; [onResult] shows its errors. The size is the dial's.
  */
 @Composable
 fun PencilToolSettingsPanel(tool: PencilTool, engine: EngineBridge, onResult: (ToolResult) -> Unit) {
     var s by remember { mutableStateOf(tool.settings) }
     fun set(changed: PencilToolSettings) {
-        s = changed
-        onResult(tool.update(engine, changed))
+        // The dial may have changed the size since the window opened.
+        s = changed.copy(size = tool.settings.size)
+        onResult(tool.update(engine, s))
     }
     ToolSettingsWindow(PencilTool.NAME) {
         SettingChoice("Mode", listOf(StrokeMode.PAINTBRUSH to "Paintbrush", StrokeMode.BLOB to "Blob Brush"), s.mode) { set(s.copy(mode = it)) }
-        SettingSlider("Size", s.size, 0.1, 1000.0, "pt", { set(s.copy(size = it)) }, curve = 3.0)
         SettingSlider("Hardness", s.hardness, 0.0, 100.0, "%", { set(s.copy(hardness = it)) }, whole = true)
         SettingChoice("Tip", listOf(PencilTip.CONE to "Cone", PencilTip.MECHANICAL to "Mechanical"), s.tip) { set(s.copy(tip = it)) }
         if (s.tip == PencilTip.CONE) {

@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -21,13 +23,17 @@ import com.extemporecreare.app.ui.tools.formatNumber
  */
 @Composable
 fun ToolReadout(name: String, size: Pair<Double, String>?, onSize: (Double) -> Unit, onTap: () -> Unit, modifier: Modifier = Modifier) {
+    // Read as the drag goes on: a gesture keyed on the size would end at its first change.
+    val current by rememberUpdatedState(size?.first)
+    val change by rememberUpdatedState(onSize)
+    val tap by rememberUpdatedState(onTap)
     Column(
-        modifier.pointerInput(size?.first) {
+        modifier.pointerInput(Unit) {
             detectVerticalDragGestures { _, dy ->
-                val s = size ?: return@detectVerticalDragGestures
-                onSize(s.first * (1.0 - dy / 200.0))
+                val s = current ?: return@detectVerticalDragGestures
+                change(s * (1.0 - dy / 200.0))
             }
-        }.pointerInput(Unit) { detectTapGestures { onTap() } },
+        }.pointerInput(Unit) { detectTapGestures { tap() } },
     ) {
         Text(name, color = EtcColors.Text, fontSize = 22.sp, fontWeight = FontWeight.Medium)
         if (size != null) {

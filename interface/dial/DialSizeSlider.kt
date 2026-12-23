@@ -16,6 +16,8 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -33,6 +35,9 @@ import com.extemporecreare.app.ui.theme.EtcColors
  */
 @Composable
 fun DialSizeSlider(size: Double?, onSize: (Double) -> Unit, modifier: Modifier = Modifier) {
+    // Read as the drag goes on: a gesture keyed on the size would end at its first change.
+    val current by rememberUpdatedState(size)
+    val change by rememberUpdatedState(onSize)
     val shape = RoundedCornerShape(26.dp)
     val tint = if (size != null) EtcColors.Text else EtcColors.Soft
     Column(
@@ -46,10 +51,10 @@ fun DialSizeSlider(size: Double?, onSize: (Double) -> Unit, modifier: Modifier =
         }
         Box(
             Modifier.size(52.dp, 64.dp)
-                .pointerInput(size) {
+                .pointerInput(Unit) {
                     detectVerticalDragGestures { _, dy ->
-                        val s = size ?: return@detectVerticalDragGestures
-                        onSize(s * (1.0 - dy / 200.0))
+                        val s = current ?: return@detectVerticalDragGestures
+                        change(s * (1.0 - dy / 200.0))
                     }
                 }
                 .semantics { contentDescription = "Drag up or down to change the size" },

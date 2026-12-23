@@ -200,8 +200,6 @@ EXTEMPORECREARE
 |       |   |-- BrushToolSettingsPanel.kt
 |       |-- Crop/
 |       |   |-- CropToolSettingsPanel.kt
-|       |-- Eraser/
-|       |   |-- EraserToolSettingsPanel.kt
 |       |-- Export/
 |       |   |-- ExportToolSettingsPanel.kt
 |       |-- Fill/

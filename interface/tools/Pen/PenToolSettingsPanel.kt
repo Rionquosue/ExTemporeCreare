@@ -12,16 +12,16 @@ import com.extemporecreare.app.tools.pen.PenToolSettings
 import com.extemporecreare.app.ui.tools.SettingSlider
 import com.extemporecreare.app.ui.tools.ToolSettingsWindow
 
-/** The Pen tool's settings window: size (the new path's stroke weight) and hardness. */
+/** The Pen tool's settings window: hardness. The size (the new path's stroke weight) is the dial's. */
 @Composable
 fun PenToolSettingsPanel(tool: PenTool, engine: EngineBridge, onResult: (ToolResult) -> Unit) {
     var s by remember { mutableStateOf(tool.settings) }
     fun set(changed: PenToolSettings) {
-        s = changed
-        onResult(tool.update(engine, changed))
+        // The dial may have changed the size since the window opened.
+        s = changed.copy(size = tool.settings.size)
+        onResult(tool.update(engine, s))
     }
     ToolSettingsWindow(PenTool.NAME) {
-        SettingSlider("Size", s.size, 0.1, 1000.0, "pt", { set(s.copy(size = it)) }, curve = 3.0)
         SettingSlider("Hardness", s.hardness, 0.0, 100.0, "%", { set(s.copy(hardness = it)) }, whole = true)
     }
 }

@@ -166,11 +166,10 @@ Index of the project's own classes and types, by file. Copied VectorCraft code i
 - `debug/DebugOverlay.kt`: `DebugOverlay`: debug mode's on-screen readout.
 - `theme/EtcColors.kt`: `EtcColors`, the `uistandards.md` §3.1 colour tokens.
 - `tools/ToolSettingsControls.kt`: `ToolSettingsWindow`, `SettingNote`, `SettingSlider`, `SettingChoice`, `SettingSwitch`, `SettingNumberField`, `SettingButton`, `formatNumber`: the controls of the tools' settings windows.
-- `tools/Brush/BrushToolSettingsPanel.kt`: `BrushToolSettingsPanel` (size, hardness, spacing, flow, opacity, pressure sizing, Lock canvas; Dynamics, Tip, Grain, Ink).
-- `tools/Marker/MarkerToolSettingsPanel.kt`: `MarkerToolSettingsPanel` (mode, size, hardness, tip shape, angle, thickness and what turns it, library brush dropdown).
-- `tools/Pencil/PencilToolSettingsPanel.kt`: `PencilToolSettingsPanel` (mode, size, hardness, tip, cone sharpness, grain size and strength).
-- `tools/Pen/PenToolSettingsPanel.kt`: `PenToolSettingsPanel` (size, hardness).
-- `tools/Eraser/EraserToolSettingsPanel.kt`: `EraserToolSettingsPanel` (size).
+- `tools/Brush/BrushToolSettingsPanel.kt`: `BrushToolSettingsPanel` (hardness, spacing, flow, opacity, pressure sizing, Lock canvas; Dynamics, Tip, Grain, Ink).
+- `tools/Marker/MarkerToolSettingsPanel.kt`: `MarkerToolSettingsPanel` (mode, hardness, tip shape, angle, thickness and what turns it, library brush dropdown).
+- `tools/Pencil/PencilToolSettingsPanel.kt`: `PencilToolSettingsPanel` (mode, hardness, tip, cone sharpness, grain size and strength).
+- `tools/Pen/PenToolSettingsPanel.kt`: `PenToolSettingsPanel` (hardness).
 - `tools/Fill/FillToolSettingsPanel.kt`: `FillToolSettingsPanel` (tolerance).
 - `tools/Shapes/ShapesToolSettingsPanel.kt`: `ShapesToolSettingsPanel` (shape, sides, points).
 - `tools/Crop/CropToolSettingsPanel.kt`: `CropToolSettingsPanel` (what it crops, Apply, Cancel, image-crop warning with Save first).

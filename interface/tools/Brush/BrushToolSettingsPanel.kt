@@ -16,21 +16,21 @@ import com.extemporecreare.app.ui.tools.SettingSwitch
 import com.extemporecreare.app.ui.tools.ToolSettingsWindow
 
 /**
- * The raster Brush tool's settings window: size (screen pixels, or the locked canvas's pixels),
+ * The raster Brush tool's settings window:
  * hardness, spacing, flow, opacity, pressure sizing and the Lock canvas toggle; Dynamics (speed,
  * taper, streamline, pressure on flow and opacity); Tip (what turns it, angle, roundness); Grain
- * (none or paper, scale, strength); and wet edges.
+ * (none or paper, scale, strength); and wet edges. The size is the dial's.
  */
 @Composable
 fun BrushToolSettingsPanel(tool: BrushTool, engine: EngineBridge, onResult: (ToolResult) -> Unit) {
     var s by remember { mutableStateOf(tool.settings) }
     var locked by remember { mutableStateOf(tool.locked != null) }
     fun set(changed: BrushToolSettings) {
-        s = changed
-        onResult(tool.update(engine, changed))
+        // The dial may have changed the size since the window opened.
+        s = changed.copy(size = tool.settings.size)
+        onResult(tool.update(engine, s))
     }
     ToolSettingsWindow(BrushTool.NAME) {
-        SettingSlider("Size", s.size, 0.5, 5000.0, "px", { set(s.copy(size = it)) }, curve = 3.0)
         SettingSlider("Hardness", s.hardness, 0.0, 100.0, "%", { set(s.copy(hardness = it)) }, whole = true)
         SettingSlider("Spacing", s.spacing, 1.0, 1000.0, "%", { set(s.copy(spacing = it)) }, curve = 2.0, whole = true)
         SettingSlider("Flow", s.flow, 1.0, 100.0, "%", { set(s.copy(flow = it)) }, whole = true)
