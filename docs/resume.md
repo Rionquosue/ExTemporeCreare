@@ -38,12 +38,13 @@ Ex-Tempore Creare: a tablet-first Android art app.
    - `app/` is the Gradle module.
 3. **Bridge:** `components/engine/EngineBridge.kt` calls the Rust bridge. Answers are JSON, either `{"ok": …}` or `{"error": {"kind", "message"}}`.
 
-## State (2026-11-27)
+## State (2026-12-23)
 
-Everything is pushed to `beta`. In order, the most recent work:
+The wet ink work (item 1) is pushed to `inkflow`, everything else to `beta`. In order, the most recent work:
 
-1. Ink brush for the raster Brush, after a calligraphy video the owner sent (stages 1–5), with Ink and Dry ink presets in `tools/Libraries/presets/raster-brushes` (stage 6): speed dynamics, taper in and out, streamline, pressure on flow and opacity, bristle tip turned by direction or tilt, paper grain fixed to the canvas, dry brush, wet edges. All off by default; tested in the engine and rendered from the bridge, not yet tried with a pen on a device.
-1. Wet ink for the Brush (`docs/inkmodel.md`, `rasterpaint/inkflow.rs`): Brush settings window WET INK section (Load 0 = off). Water and pigment soak into a simulated paper, spread along its fibres, granulate, darken at the edge and dry after the pen lifts (`paint.step`, ticked each frame up to 4 s, settled before undo, redo and save). Not yet tried on a device; the 2000 × 2000 replay against the video is next.
+1. Ink Brush, a tool of its own (`tools/InkBrush`, `rasterpaint/bristle.rs`, `ink-sim`): always wet, laid bristle by bristle, with Wet, Dry and Standard presets in `tools/Libraries/presets/ink-brushes`. Its spacing is the distance between stamps. The start of a stroke is repainted as the pen's speed and direction become known; the pen's lean sets how the bristles first lie. The ink values belong to the paper type, and custom paper types are made from the paper type list. Paper sheets no longer tile. Tried on the emulator (about 8 to 10 FPS), not yet with a real pen; the test suites have not been run since.
+1. Ink dynamics for the raster Brush, after a calligraphy video the owner sent (stages 1–5): speed dynamics, taper in and out, streamline, pressure on flow and opacity, bristle tip turned by direction or tilt, paper grain fixed to the canvas, dry brush, wet edges. The Ink Brush has since taken over its presets. All off by default; tested in the engine and rendered from the bridge, not yet tried with a pen on a device.
+1. Wet ink without bristles (`docs/inkmodel.md`, `rasterpaint/inkflow.rs`): `paint.stroke` `inkLoad` (0 = off); no tool in the app uses it since the Ink Brush. Water and pigment soak into a simulated paper, spread along its fibres, granulate, darken at the edge and dry after the pen lifts (`paint.step`, ticked each frame up to 4 s, settled before undo, redo and save).
 2. UI polish to the owner's mockup (layout only, `EtcColors`): labelled top bar pills, a 640 dp frosted dial centred on the bottom edge with a size slider, readout and colours inside it and a settings chevron, layer cards with thumbnails and lock, collapsed panels as pills, opaque panels (the §3.2 fallback), a restyled splash.
 3. Live strokes for Marker, Pencil and Eraser; no flicker after a stroke; the Layers panel lists layers only (layer roles); the app laid out between the system bars (`43b078c`).
 4. Build on API 37 with current build tools and a Gradle 9.9.3 wrapper (`6a61da2`); the Kotlin compiles against API 37, the full APK has not been built on it yet.
