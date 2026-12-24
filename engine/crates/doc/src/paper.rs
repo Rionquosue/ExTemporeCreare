@@ -410,6 +410,32 @@ impl PaperStock {
         }
     }
 
+    /// The sheet's own colour: its average.
+    pub fn colour(self) -> [u8; 3] {
+        static KNOWN: [OnceLock<[u8; 3]>; 7] = [const { OnceLock::new() }; 7];
+        *KNOWN[self as usize].get_or_init(|| {
+            let part = self.far(0, 0, 0, 4);
+            let mut sum = [0u64; 3];
+            for p in &part {
+                (0..3).for_each(|k| sum[k] += u64::from(p[k]));
+            }
+            sum.map(|v| (v / part.len().max(1) as u64) as u8)
+        })
+    }
+
+    /// `pixels` of this sheet dyed so that its average is `colour`; the fibres, foil and light on
+    /// the relief stay, lighter and darker around it.
+    pub fn dye(self, pixels: &mut [[u8; 3]], colour: [u8; 3]) {
+        let own = self.colour();
+        let maps: [[u8; 256]; 3] = std::array::from_fn(|k| {
+            let gain = f32::from(colour[k]) / f32::from(own[k].max(1));
+            std::array::from_fn(|v| (v as f32 * gain).round().min(255.) as u8)
+        });
+        for p in pixels {
+            (0..3).for_each(|k| p[k] = maps[k][usize::from(p[k])]);
+        }
+    }
+
     /// The stock's sheet for `seed`. The paper origin stays at document zero across layers, zoom
     /// and negative pans.
     pub fn sheet(self, seed: u64) -> PaperSheet {
@@ -462,4 +488,5 @@ impl PaperSheet {
 // Cut (new, holds, step, origin, blocks): the part of a sheet the renderer asks for. WIDEST: its widest side.
 // CustomPaper: a paper type the user made (name and PaperInk), kept in the document.
 // prepare / surround / make / shrunk / far / picture: a page's blocks ahead of use, those round a view, one block, a block averaged down, a far block, and a cut's pixels.
+// colour / dye: a stock's own average colour, and its sheet in another colour.
 // sheet / PaperSheet (look, relief, emboss_slope): a stock's sheet for one seed, for per-sample lookups.

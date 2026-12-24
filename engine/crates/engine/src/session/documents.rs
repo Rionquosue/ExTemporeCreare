@@ -333,6 +333,7 @@ impl Session {
         self.reset_tool_for_doc_switch();
         let mut st = DocState::new(doc, path);
         st.history.limit = self.prefs.history_states as usize;
+        st.history.byte_budget = self.history_budget;
         st.opened_as_tab = self.prefs.open_documents_as_tabs;
         self.docs.push(st);
         let i = self.docs.len() - 1;

@@ -28,7 +28,7 @@ import kotlin.math.roundToInt
 /**
  * A floating panel that can be moved (`uistandards.md` §10): holding its header ([content]'s
  * header modifier) and dragging moves it with visible feedback; near a dock target (the workspace's
- * left top, right top or right bottom) a placement preview shows, and releasing there docks it;
+ * top corners and the bottom one away from the dial) a placement preview shows, and releasing there docks it;
  * releasing elsewhere leaves it floating where it is. Its place is [layout]'s for [key], kept within
  * the workspace whatever its size. The long press keeps the header's tap (collapse) from firing
  * after a drag, and other controls in the panel don't start a move.
@@ -43,7 +43,7 @@ fun BoxWithConstraintsScope.MovablePanel(key: String, layout: PanelLayout, conte
     val place = layout.places[key] ?: PanelLayout.Place(PanelLayout.DEFAULT_DOCKS[key] ?: "topStart")
     val home = positionOf(place, size, area, margin)
     val now = drag?.let { home + it } ?: home
-    val target = drag?.let { dockNear(now, size, area, margin * 5) }
+    val target = drag?.let { dockNear(now, size, area, margin * 5, layout.leftHanded) }
     if (target != null) {
         val p = positionOf(PanelLayout.Place(target), size, area, margin)
         Box(
@@ -53,12 +53,12 @@ fun BoxWithConstraintsScope.MovablePanel(key: String, layout: PanelLayout, conte
                 .border(2.dp, EtcColors.Gold, RoundedCornerShape(16.dp)),
         )
     }
-    val header = Modifier.pointerInput(key, area, size) {
+    val header = Modifier.pointerInput(key, area, size, home) {
         detectDragGesturesAfterLongPress(
             onDragStart = { drag = Offset.Zero },
             onDragEnd = {
                 val end = home + (drag ?: Offset.Zero)
-                val dock = dockNear(end, size, area, margin * 5)
+                val dock = dockNear(end, size, area, margin * 5, layout.leftHanded)
                 val clamped = clamp(end, size, area)
                 layout.place(key, if (dock != null) PanelLayout.Place(dock) else PanelLayout.Place("float", clamped.x, clamped.y))
                 drag = null
@@ -81,7 +81,9 @@ private fun positionOf(place: PanelLayout.Place, size: IntSize, area: IntSize, m
     val p = when (place.dock) {
         "topStart" -> Offset(margin, margin)
         "topEnd" -> Offset(area.width - size.width - margin, margin)
+        "bottomStart" -> Offset(margin, area.height - size.height - margin)
         "bottomEnd" -> Offset(area.width - size.width - margin, area.height - size.height - margin)
+        "floatEnd" -> Offset(area.width - size.width - place.x, place.y)
         else -> Offset(place.x, place.y)
     }
     return clamp(p, size, area)
@@ -93,8 +95,8 @@ private fun clamp(p: Offset, size: IntSize, area: IntSize): Offset = Offset(
     p.y.coerceIn(0f, (area.height - size.height).coerceAtLeast(0).toFloat()),
 )
 
-/** The dock target a panel of [size] at [p] is within [reach] of, or null. */
-private fun dockNear(p: Offset, size: IntSize, area: IntSize, reach: Float): String? {
+/** The dock target a panel of [size] at [p] is within [reach] of, or null; the dial's corner (the right one when [leftHanded]) is none. */
+private fun dockNear(p: Offset, size: IntSize, area: IntSize, reach: Float, leftHanded: Boolean): String? {
     val nearLeft = p.x < reach
     val nearRight = area.width - (p.x + size.width) < reach
     val nearTop = p.y < reach
@@ -102,7 +104,8 @@ private fun dockNear(p: Offset, size: IntSize, area: IntSize, reach: Float): Str
     return when {
         nearLeft && nearTop -> "topStart"
         nearRight && nearTop -> "topEnd"
-        nearRight && nearBottom -> "bottomEnd"
+        nearRight && nearBottom && !leftHanded -> "bottomEnd"
+        nearLeft && nearBottom && leftHanded -> "bottomStart"
         else -> null
     }
 }
@@ -111,4 +114,4 @@ private fun dockNear(p: Offset, size: IntSize, area: IntSize, reach: Float): Str
 // - MovablePanel(key, layout, content): a panel moved by holding and dragging its header, docking at edge targets.
 // - positionOf(place, size, area, margin): where a panel's place puts it.
 // - clamp(p, size, area): kept inside the workspace.
-// - dockNear(p, size, area, reach): the dock target near a position.
+// - dockNear(p, size, area, reach, leftHanded): the dock target near a position.

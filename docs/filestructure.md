@@ -47,6 +47,7 @@ EXTEMPORECREARE
 |   |   |-- DebugMode.kt
 |   |   |-- PenReading.kt
 |   |-- documents/
+|   |   |-- ColourSpace.kt
 |   |   |-- CustomPaper.kt
 |   |   |-- DocumentSettings.kt
 |   |   |-- PaperStocks.kt
@@ -57,6 +58,13 @@ EXTEMPORECREARE
 |   |   |-- EngineFiles.kt
 |   |   |-- EnginePresets.kt
 |   |   |-- UriReplace.kt
+|   |-- settings/
+|   |   |-- AppSettings.kt
+|   |   |-- PressureCurve.kt
+|   |-- storage/
+|   |   |-- ChosenFolders.kt
+|   |   |-- DeviceMemory.kt
+|   |   |-- TempFiles.kt
 |   |-- textures/
 |   |   |-- TextureLibrary.kt
 |   |-- tools/
@@ -172,6 +180,7 @@ EXTEMPORECREARE
 |   |   |-- ToolReadout.kt
 |   |-- document/
 |   |   |-- DocumentPresets.kt
+|   |   |-- DocumentFields.kt
 |   |   |-- NewDocumentDialog.kt
 |   |   |-- PaperPicker.kt
 |   |-- editor/
@@ -189,10 +198,15 @@ EXTEMPORECREARE
 |   |   |-- TextureLibraryPanel.kt
 |   |-- theme/
 |   |   |-- EtcColors.kt
+|   |-- settings/
+|   |   |-- LicencesPage.kt
+|   |   |-- PressureCurveSetting.kt
+|   |   |-- SettingsControls.kt
+|   |   |-- SettingsScreen.kt
 |   |-- splash/
-|   |   |-- SettingsDialog.kt
 |   |   |-- SplashScreen.kt
 |   |-- topbar/
+|   |   |-- MainMenu.kt
 |   |   |-- TopBar.kt
 |   |-- tools/
 |       |-- ToolSettingsControls.kt

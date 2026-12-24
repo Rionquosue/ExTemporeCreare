@@ -20,6 +20,9 @@ import com.extemporecreare.app.components.debug.PenReading
 import com.extemporecreare.app.components.engine.EngineBridge
 import com.extemporecreare.app.components.engine.EngineFiles
 import com.extemporecreare.app.components.engine.EnginePresets
+import com.extemporecreare.app.components.settings.AppSettings
+import com.extemporecreare.app.components.storage.ChosenFolders
+import com.extemporecreare.app.components.storage.DeviceMemory
 import com.extemporecreare.app.components.tools.CanvasTool
 import com.extemporecreare.app.components.tools.DragBox
 import com.extemporecreare.app.components.tools.EngineAnswer
@@ -42,6 +45,7 @@ import com.extemporecreare.app.tools.selection.SelectionTool
 import com.extemporecreare.app.tools.shapes.ShapesTool
 import com.extemporecreare.app.ui.canvas.Camera
 import com.extemporecreare.app.ui.common.Confirmation
+import com.extemporecreare.app.ui.common.Unsaved
 import org.json.JSONObject
 
 /**
@@ -52,9 +56,8 @@ import org.json.JSONObject
 class EditorState(private val context: Context) {
 
     companion object {
-        /** The recovery copies' folder in the app's files, and how often a copy is written (ms). */
+        /** The recovery copies' folder in the app's files. */
         const val RECOVERY_FOLDER = "recovery"
-        const val RECOVERY_EVERY_MS = 120_000L
 
         /** A Layers panel thumbnail's size in pixels (the card shows it 56 dp square). */
         const val THUMBNAIL_PX = 112
@@ -63,12 +66,18 @@ class EditorState(private val context: Context) {
     /** Layers panel thumbnails by row id, with the revision each was made at. */
     private val thumbnails = HashMap<Long, Pair<Int, ImageBitmap?>>()
 
-    /** Which screen shows: the opening splash or the editor (`uistandards.md` §5.1). */
-    enum class Screen { SPLASH, EDITOR }
+    /** Which screen shows: the opening splash, the Settings page or the editor (`uistandards.md` §5.1). */
+    enum class Screen { SPLASH, SETTINGS, EDITOR }
 
     /** The screen showing. */
     var screen by mutableStateOf(Screen.SPLASH)
         private set
+
+    /** The app's global settings. */
+    val settings = AppSettings(context)
+
+    /** The default folders' access and names. */
+    val folders = ChosenFolders(context)
 
     /** The recently used documents. */
     val recents = RecentFiles(context)
@@ -152,6 +161,19 @@ class EditorState(private val context: Context) {
     var documentUri: Uri? = null
         private set
 
+    /** Whether a document is open: the splash then offers the way back to it. */
+    var documentOpen by mutableStateOf(false)
+        private set
+
+    /** Whether the canvas shows in greyscale; the artwork keeps its colours. */
+    var greyscale by mutableStateOf(false)
+
+    /** The question about unsaved changes showing, or null; [askSaveAs] opens the system's Save as, and [afterSave] goes on once it has saved. */
+    var unsaved by mutableStateOf<Unsaved?>(null)
+        private set
+    var askSaveAs: () -> Unit = {}
+    private var afterSave: (() -> Unit)? = null
+
     /** The canvas view's size in pixels. */
     private var viewW = 0
     private var viewH = 0
@@ -161,7 +183,9 @@ class EditorState(private val context: Context) {
      * session was interrupted: its recovery copies are opened and the editor shows them.
      */
     fun start() {
+        DebugMode.switchedOn = settings.debugReadout
         EngineBridge.setPresetsRoot(EnginePresets.install(context).path)
+        limitUndo()
         val folder = java.io.File(context.filesDir, RECOVERY_FOLDER).apply { mkdirs() }
         show(EngineAnswer(engine.execute("prefs.set", JSONObject().put("values", JSONObject().put("recoveryFolder", folder.path).put("autosaveRecovery", true)).toString())).error)
         recoverInterrupted()
@@ -184,14 +208,14 @@ class EditorState(private val context: Context) {
             error = "Couldn't recover the interrupted session"
             return
         }
-        documentUri = null
+        documentUri = activeFile()
         afterDocumentChange()
         message = if (failed > 0) "Recovered the session; $failed recovery copies were damaged" else "Recovered your unsaved work: save it to keep it"
     }
 
     /** Write a recovery copy of the document's unsaved changes (the app does this every few minutes and when it goes to the background). */
     fun saveRecovery() {
-        if (screen != Screen.EDITOR) return
+        if (!documentOpen) return
         val error = EngineAnswer(engine.execute("file.recovery.save", "{}")).error
         DebugMode.log("engine", "file.recovery.save → ${error ?: "ok"}")
     }
@@ -225,16 +249,101 @@ class EditorState(private val context: Context) {
     }
 
     /** A new document from [settings] in place of the open one, the settings kept as the defaults. */
-    fun newDocument(settings: DocumentSettings) {
-        activeTool.deactivate(engine)
+    fun newDocument(settings: DocumentSettings) = replacing {
         val answer = EngineAnswer(engine.newDocument(settings.toEngineJson().toString()))
         if (!answer.isOk) {
             show(answer.error)
-            return
+            stay()
+            return@replacing
         }
         DocumentSettings.keepDefaults(context, settings)
         documentUri = null
+        closeOthers()
         afterDocumentChange()
+    }
+
+    /** One of the engine's open documents. */
+    private class OpenDocument(val index: Int, val name: String, val modified: Boolean, val active: Boolean)
+
+    private fun documents(): List<OpenDocument> {
+        val list = JSONObject(engine.documents()).optJSONArray("ok") ?: return emptyList()
+        return (0 until list.length()).map { list.getJSONObject(it) }.map { d ->
+            val name = if (d.isNull("path")) d.optString("title") else displayName(Uri.parse(d.optString("path")))
+            OpenDocument(d.optInt("index"), name, d.optBoolean("modified"), d.optBoolean("active"))
+        }
+    }
+
+    /** The file of the engine's active document, or null when it was never saved. */
+    private fun activeFile(): Uri? {
+        val list = JSONObject(engine.documents()).optJSONArray("ok") ?: return null
+        val active = (0 until list.length()).map { list.getJSONObject(it) }.firstOrNull { it.optBoolean("active") } ?: return null
+        return if (active.isNull("path")) null else Uri.parse(active.optString("path"))
+    }
+
+    /** Run [action], which puts another document in place of the open ones, once their unsaved changes are saved or discarded. */
+    private fun replacing(action: () -> Unit) {
+        // What a tool still holds becomes part of the document first.
+        settleTools()
+        activeTool.deactivate(engine)
+        askUnsaved(documents().filter { it.modified }.sortedByDescending { it.active }, action)
+    }
+
+    /** Ask about each of [left] in turn, the one asked about showing behind the question, then run [action]; Cancel keeps them all. */
+    private fun askUnsaved(left: List<OpenDocument>, action: () -> Unit) {
+        val first = left.firstOrNull()
+        if (first == null) {
+            activeTool.deactivate(engine)
+            action()
+            return
+        }
+        if (!first.active) {
+            // One of several recovered documents: show which.
+            show(EngineAnswer(engine.execute("document.activate", JSONObject().put("index", first.index).toString())).error)
+            documentUri = activeFile()
+            afterDocumentChange()
+        }
+        val next = { askUnsaved(left.drop(1), action) }
+        unsaved = Unsaved(
+            first.name,
+            save = { unsaved = null; saveOpen(next) },
+            discard = { unsaved = null; next() },
+            stay = { unsaved = null; stay() },
+        )
+    }
+
+    /** Save the open document to its file, or where the user chooses, then go on with [next]. */
+    private fun saveOpen(next: () -> Unit) {
+        val uri = documentUri
+        if (uri == null) {
+            afterSave = next
+            askSaveAs()
+        } else if (save(uri)) {
+            next()
+        } else {
+            stay()
+        }
+    }
+
+    /** The system's Save as gave [uri], or null when it was cancelled. */
+    fun savedAs(uri: Uri?) {
+        val next = afterSave
+        afterSave = null
+        if (uri != null && save(uri)) next?.invoke() else if (next != null) stay()
+    }
+
+    /** The open document stays: its tool goes on. */
+    private fun stay() = show(activeTool.activate(engine, viewJson()))
+
+    /** Close every document but the active one; their recovery copies go with them. */
+    private fun closeOthers() {
+        for (d in documents().filter { !it.active }.sortedByDescending { it.index }) {
+            show(EngineAnswer(engine.execute("file.close", JSONObject().put("index", d.index).toString())).error)
+        }
+    }
+
+    /** From the splash back to the open document. */
+    fun backToDocument() {
+        screen = Screen.EDITOR
     }
 
     /** Back to the splash (Home): the document stays open until another replaces it. */
@@ -242,6 +351,26 @@ class EditorState(private val context: Context) {
         keepCamera()
         screen = Screen.SPLASH
         recentsRevision++
+    }
+
+    /** The Settings page, from the splash, and back. */
+    fun openSettings() {
+        screen = Screen.SETTINGS
+    }
+
+    fun closeSettings() {
+        screen = Screen.SPLASH
+    }
+
+    /** Give the undo steps the settings' share of the device's memory. */
+    fun limitUndo() {
+        show(EngineAnswer(engine.setHistoryBudget(DeviceMemory.share(context, settings.undoShare))).error)
+    }
+
+    /** Show or hide the debug readout. */
+    fun showDebug(on: Boolean) {
+        settings.debugReadout = on
+        DebugMode.switchedOn = on
     }
 
     /** Take [uri] off the recent files. */
@@ -287,12 +416,12 @@ class EditorState(private val context: Context) {
         camera = camera.copy(zoom = 1.0)
     }
 
-    /** Keep the camera (centre, zoom, rotation, View Flip) with the document, so a save writes it (§12). */
+    /** Keep the camera (centre, zoom, rotation, mirroring) with the document, so a save writes it (§12). */
     private fun keepCamera() {
         engine.setView(JSONObject().put("x", camera.cx).put("y", camera.cy).put("zoom", camera.zoom).put("rotation", camera.rotation).put("flipped", camera.flipped).toString())
     }
 
-    /** The camera the document keeps (with its rotation and View Flip), else an upright, unflipped view fitting the artwork. */
+    /** The camera the document keeps (with its rotation and mirroring), else an upright, unmirrored view fitting the artwork. */
     private fun restoreCamera() {
         val v = runCatching { JSONObject(engine.view()).optJSONObject("ok") }.getOrNull()
         if (v != null && viewW > 0) {
@@ -319,6 +448,24 @@ class EditorState(private val context: Context) {
         settingsOpen = false
         show(activeTool.activate(engine, viewJson()))
         revision++
+    }
+
+    /** The tool the pen's button or eraser end took over from, and whether its settings window was open. */
+    private var lentFrom: Pair<Int, Boolean>? = null
+
+    /** The Eraser for one stroke of the pen's eraser end or button ([returnEraser] after it). */
+    fun borrowEraser() {
+        if (activeTool is EraserTool) return
+        lentFrom = activeIndex to settingsOpen
+        chooseTool(tools.indexOfFirst { it is EraserTool })
+    }
+
+    /** Back to the tool the Eraser took over from, if it did. */
+    fun returnEraser() {
+        val (index, open) = lentFrom ?: return
+        lentFrom = null
+        chooseTool(index)
+        settingsOpen = open
     }
 
     /** Feed a canvas pointer event to the active tool. */
@@ -361,9 +508,9 @@ class EditorState(private val context: Context) {
         revision++
     }
 
-    /** View Flip: mirror the view only. */
-    fun flip() {
-        camera = camera.copy(flipped = !camera.flipped)
+    /** Horizontal mirror: mirror the view across the document's up/down axis. */
+    fun mirror() {
+        camera = camera.mirrored()
     }
 
     /** Swap the primary and alternate colours (the colour control's tap). */
@@ -426,8 +573,8 @@ class EditorState(private val context: Context) {
         if (run("texture.new", JSONObject().put("path", file.path).put("name", texture.name))) message = "Added texture ${texture.name}"
     }
 
-    /** Save to [uri] (the document's own, or a new one from Save As). */
-    fun save(uri: Uri) {
+    /** Save to [uri] (the document's own, or a new one from Save As) → whether it was saved. */
+    fun save(uri: Uri): Boolean {
         settleTools()
         keepCamera()
         val answer = EngineAnswer(EngineFiles(context, engine).save(uri))
@@ -439,19 +586,21 @@ class EditorState(private val context: Context) {
         } else {
             show(answer.error)
         }
+        return answer.isOk
     }
 
     /** Open the document at [uri] in place of the open one. */
-    fun open(uri: Uri) {
-        activeTool.deactivate(engine)
+    fun open(uri: Uri) = replacing {
         val answer = EngineAnswer(EngineFiles(context, engine).open(uri))
         if (!answer.isOk) {
             show(answer.error)
-            return
+            stay()
+            return@replacing
         }
         documentUri = uri
         recents.add(uri, displayName(uri))
         recentsRevision++
+        closeOthers()
         afterDocumentChange()
     }
 
@@ -459,7 +608,7 @@ class EditorState(private val context: Context) {
     private fun displayName(uri: Uri): String =
         com.extemporecreare.app.components.engine.UriReplace(context).displayName(uri).ifEmpty { uri.lastPathSegment ?: "Document" }
 
-    /** Export the regions the Export tool's scope writes into folder [tree] (the top bar's Export). */
+    /** Export the regions the Export tool's scope writes into folder [tree] (the main menu's Export). */
     fun exportTo(tree: Uri) {
         val export = tools.filterIsInstance<ExportTool>().first()
         export.refresh(engine)
@@ -493,6 +642,7 @@ class EditorState(private val context: Context) {
         readColors()
         show(activeTool.activate(engine, viewJson()))
         restoreCamera()
+        documentOpen = true
         screen = Screen.EDITOR
         revision++
     }
@@ -520,10 +670,16 @@ class EditorState(private val context: Context) {
 // - tools: the dial's tools in order. activeIndex, activeTool: the active one.
 // - camera: the artwork camera. revision: goes up when the document may have changed.
 // - primary, alternate: the stroke and fill defaults. message: a brief result. error: an error shown until dismissed. settingsOpen: the tool settings window.
-// - documentUri: the open document's URI. viewW, viewH: the canvas size.
+// - documentOpen, backToDocument(): whether a document is open, and the way back to it from the splash. greyscale: the canvas shown in greyscale.
+// - unsaved, replacing(action), askUnsaved(left, action): Save, Discard or Cancel before another document takes the open one's place.
+// - OpenDocument, documents(), closeOthers(): the engine's open documents. stay(): the open document stays.
+// - saveOpen(next), savedAs(uri), askSaveAs, afterSave: save the document being left, through Save as when it has no file.
+// - documentUri: the open document's URI. activeFile(): the engine's active document's file. viewW, viewH: the canvas size.
 // - debugOn, penReading, renderMs: debug mode's state for the readout.
-// - Screen, screen: the splash or the editor. recents, recentsRevision: the recent files. layout: the panels' layout.
-// - RECOVERY_FOLDER, RECOVERY_EVERY_MS: the recovery folder and interval (2 min).
+// - settings: the app's global settings. folders: the default folders' access and names. openSettings(), closeSettings(): the Settings page. limitUndo(): the undo memory limit. showDebug(on): the debug readout.
+// - lentFrom, borrowEraser(), returnEraser(): the Eraser for one stroke of the pen's eraser end or button.
+// - Screen, screen: the splash, the Settings page or the editor. recents, recentsRevision: the recent files. layout: the panels' layout.
+// - RECOVERY_FOLDER: the recovery folder (the interval is a setting).
 // - start(): presets, recovery setup, an interrupted session recovered. recoverInterrupted(): open its copies. saveRecovery(): write a copy.
 // - board, boardRevision, boardSelected: the reference board, what changed in it, its selected image.
 // - boardEmbed(id): embed a board image in the board. boardPicture(id): a board image's picture.
@@ -540,7 +696,7 @@ class EditorState(private val context: Context) {
 // - undo(), redo(), step(command): one step back or forward.
 // - colors, colorWorkspaceOpen: the colour workspace's library and whether it is open. setColor(which, hex): set primary or alternate.
 // - confirm: a question to confirm before a destructive action.
-// - flip(): mirror the view. swapColors(): swap primary and alternate. readColors(answer): read the defaults.
+// - mirror(): mirror the view across the document's up/down axis. swapColors(): swap primary and alternate. readColors(answer): read the defaults.
 // - run(command, params): a panel's engine command.
 // - save(uri), open(uri): the document's file. exportTo(tree): write the export regions into a folder.
 // - afterDocumentChange(): colours, tool, camera and panels after a new or opened document.

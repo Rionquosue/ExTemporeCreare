@@ -5,6 +5,8 @@
 //!   `file.new` makes is removed before the document's history starts, so it can't be undone back.
 //! - [`view`] / [`set_view`]: the camera the document keeps (`DocState::view`), written into the
 //!   `.etc` on save and read back on open; the UI sets it before saving.
+//! - [`documents`]: the open documents and which have unsaved changes.
+//! - [`set_history_budget`]: the most memory undo steps may keep (the Settings page).
 
 use serde_json::{Value, json};
 use vectorcraft_doc::SavedView;
@@ -14,8 +16,9 @@ use crate::calls::guarded;
 use crate::sessions::Bridge;
 
 /// Make a new document from `settings` (`{"name", "infinite": bool, "width", "height" (pt;
-/// finite), "units"?, "colorMode"?: "rgb"|"cmyk", "ppi"?, "background"?: "transparent"|"white"|
-/// "#rrggbb", "paper"?, "customPaper"? (as `document.setup` takes them)}`) → `{"infinite", "artboards"}`.
+/// finite), "units"?, "colorMode"?: "rgb"|"cmyk", "profile"? (a profile of that mode; without it the
+/// working space), "ppi"?, "paper"?, "customPaper"?, "paperColor"? (as `document.setup` takes
+/// them)}`) → `{"infinite", "artboards"}`.
 pub fn new_document(handle: i64, settings: &str) -> String {
     guarded(handle, |b: &mut Bridge| {
         let p: Value = serde_json::from_str(settings).map_err(|e| format!("settings: {e}"))?;
@@ -31,18 +34,20 @@ pub fn new_document(handle: i64, settings: &str) -> String {
                 params[to] = v.clone();
             }
         }
-        let background = p.get("background").and_then(Value::as_str).unwrap_or("transparent");
-        if background == "white" {
-            params["backgroundContents"] = json!("white");
-        }
         b.session.execute("file.new", &params).map_err(|e| e.to_string())?;
         if infinite {
             b.session.edit("New Document", |d, _| {
                 d.artboards.clear();
                 Ok(())
             }).map_err(|e| e.to_string())?;
-        } else if background.starts_with('#') {
-            b.session.execute("artboard.setProps", &json!({ "index": 0, "color": background })).map_err(|e| e.to_string())?;
+        }
+        let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+        if let Some(profile) = given("profile") {
+            let model = if p.get("colorMode").is_some_and(|m| m == "cmyk") { "cmyk" } else { "rgb" };
+            b.session.execute("edit.assignProfile", &json!({ model: profile })).map_err(|e| e.to_string())?;
+        }
+        if let Some(color) = given("paperColor") {
+            b.session.execute("document.setup", &json!({ "paperColor": color })).map_err(|e| e.to_string())?;
         }
         if let Some(paper) = stock {
             // A fresh sheet per document; the seed is saved with the file.
@@ -60,10 +65,12 @@ pub fn new_document(handle: i64, settings: &str) -> String {
             let (width, height) = (side("width"), side("height"));
             std::thread::spawn(move || paper.prepare(seed, width, height));
         }
-        // The new document's history starts here (a transparent finite one has none yet).
-        if infinite || stock.is_some() || background.starts_with('#') {
+        // The new document's history starts here (a plain finite one has none yet).
+        if infinite || stock.is_some() || given("profile").is_some() || given("paperColor").is_some() {
             b.session.execute("edit.clearHistory", &json!({})).map_err(|e| e.to_string())?;
         }
+        // Nothing is drawn yet: there is nothing to save.
+        b.session.doc_mut().map_err(|e| e.to_string())?.mark_saved();
         let artboards = b.session.doc().map(|st| st.doc.artboards.len()).unwrap_or(0);
         Ok(json!({ "infinite": artboards == 0, "artboards": artboards }))
     })
@@ -93,6 +100,26 @@ pub fn set_view(handle: i64, camera: &str) -> String {
         let st = b.session.doc_mut().map_err(|e| e.to_string())?;
         st.view = Some(SavedView { name: "Artwork".into(), center: Point::new(x, y), zoom, rotation, flipped });
         Ok(Value::Bool(true))
+    })
+}
+
+/// The open documents, in order → `[{"index", "title", "path" (its file's URI, or null),
+/// "modified" (unsaved changes), "active"}]`.
+pub fn documents(handle: i64) -> String {
+    guarded(handle, |b: &mut Bridge| {
+        let active = b.session.active_index();
+        let row = |(i, d): (usize, &vectorcraft_engine::DocState)| json!({ "index": i, "title": d.title(), "path": d.path, "modified": d.is_dirty(), "active": active == Some(i) });
+        Ok(b.session.documents().iter().enumerate().map(row).collect::<Vec<_>>().into())
+    })
+}
+
+/// Let the undo steps of the open documents keep at most `bytes` of memory together →
+/// `{"budget"}` in bytes. The oldest steps over it go.
+pub fn set_history_budget(handle: i64, bytes: i64) -> String {
+    guarded(handle, |b: &mut Bridge| {
+        let bytes = usize::try_from(bytes).ok().filter(|n| *n > 0).ok_or("the undo memory is a number of bytes above 0")?;
+        b.session.set_history_budget(bytes);
+        Ok(json!({ "budget": bytes }))
     })
 }
 
@@ -201,12 +228,12 @@ mod tests {
     #[test]
     fn a_finite_document_takes_its_size_and_background() {
         let h = sessions::create();
-        ok(&new_document(h, r##"{"name": "Card", "width": 500, "height": 300, "background": "#204060"}"##));
+        ok(&new_document(h, r##"{"name": "Card", "width": 500, "height": 300, "paperColor": "#204060", "profile": "Display P3"}"##));
         let st = ok(&calls::state(h));
         assert_eq!((st["canvas"].as_str(), st["artboards"][0]["width"].as_f64()), (Some("finite"), Some(500.0)));
         sessions::destroy(h);
         let h = sessions::create();
-        ok(&new_document(h, r#"{"name": "Clear", "width": 500, "height": 300, "background": "transparent"}"#));
+        ok(&new_document(h, r#"{"name": "Clear", "width": 500, "height": 300}"#));
         sessions::destroy(h);
     }
 }
@@ -215,3 +242,5 @@ mod tests {
 // - `new_document`: the New Document dialog's settings → a finite or infinite document.
 // - `view`: the camera the active document keeps.
 // - `set_view`: keep a camera with the document, saved with it.
+// - `documents`: the open documents and which have unsaved changes.
+// - `set_history_budget`: the most memory the open documents' undo steps may keep.

@@ -9,7 +9,7 @@ import kotlin.math.sin
 /**
  * The artwork camera: the document point at the view's centre ([cx], [cy]), the [zoom] (screen
  * pixels per document point), the view's [rotation] (degrees, clockwise, two-finger twist) and
- * whether the view is mirrored ([flipped], View Flip). Rotation and flip turn the view only, never
+ * whether the view is mirrored ([flipped], Horizontal mirror). Rotation and mirroring turn the view only, never
  * the artwork (`uistandards.md` §11); both are saved with the document (§12).
  */
 data class Camera(val cx: Double = 0.0, val cy: Double = 0.0, val zoom: Double = 1.0, val flipped: Boolean = false, val rotation: Double = 0.0) {
@@ -51,6 +51,12 @@ data class Camera(val cx: Double = 0.0, val cy: Double = 0.0, val zoom: Double =
     /** The screen rectangle of document area ([x], [y], [width], [height]) in a [w] × [h] view, for the [upright] camera. */
     fun toScreen(x: Double, y: Double, width: Double, height: Double, w: Int, h: Int): RectF =
         RectF(x.toFloat(), y.toFloat(), (x + width).toFloat(), (y + height).toFloat()).also { matrix(w, h).mapRect(it) }
+
+    /**
+     * Mirrored left to right across the document's own up/down axis through the view's centre,
+     * however the view is turned.
+     */
+    fun mirrored(): Camera = copy(flipped = !flipped, rotation = normalized(-rotation))
 
     /** Moved by [dx], [dy] screen pixels (the artwork follows the fingers). */
     fun panned(dx: Float, dy: Float): Camera {
@@ -105,12 +111,13 @@ data class Camera(val cx: Double = 0.0, val cy: Double = 0.0, val zoom: Double =
 }
 
 // GLOSSARY
-// - Camera: the artwork camera (centre, zoom, View Flip, rotation).
+// - Camera: the artwork camera (centre, zoom, mirrored or not, rotation).
 // - toDoc(sx, sy, w, h): the document point under a screen point. toDocDirection(dx, dy): a screen direction in the document.
 // - viewport(w, h): the document area the view shows (bounding box when rotated).
 // - matrix(w, h): document points → screen pixels.
 // - upright(), screenTurn: the camera without rotation, and the turn that puts boxes drawn with it in place.
 // - toScreen(x, y, width, height, w, h): a document area on screen (for the upright camera).
+// - mirrored(): mirrored across the document's up/down axis.
 // - panned(dx, dy), zoomedAbout(factor, sx, sy, w, h), navigated(x0, y0, x1, y1, factor, turnDegrees, w, h): the camera moved, zoomed, turned.
 // - MIN_ZOOM, MAX_ZOOM: 0.01 and 64.
 // - fit(x, y, width, height, w, h, rotation): a camera fitting an area. turn(x, y, degrees), normalized(degrees): helpers.

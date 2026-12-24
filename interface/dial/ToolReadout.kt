@@ -19,10 +19,10 @@ import com.extemporecreare.app.ui.tools.formatNumber
 /**
  * The tool readout beside the dial (`uistandards.md` §6.2): the active tool's name and, for tools
  * with a size, the size; dragging it up or down adjusts the size ([onSize], by a share of the size
- * per point dragged). Tapping it opens the settings ([onTap]).
+ * per point dragged). Tapping it opens the settings ([onTap]). With [alignEnd] its lines end at the right.
  */
 @Composable
-fun ToolReadout(name: String, size: Pair<Double, String>?, onSize: (Double) -> Unit, onTap: () -> Unit, modifier: Modifier = Modifier) {
+fun ToolReadout(name: String, size: Pair<Double, String>?, onSize: (Double) -> Unit, onTap: () -> Unit, modifier: Modifier = Modifier, alignEnd: Boolean = false) {
     // Read as the drag goes on: a gesture keyed on the size would end at its first change.
     val current by rememberUpdatedState(size?.first)
     val change by rememberUpdatedState(onSize)
@@ -34,6 +34,7 @@ fun ToolReadout(name: String, size: Pair<Double, String>?, onSize: (Double) -> U
                 change(s * (1.0 - dy / 200.0))
             }
         }.pointerInput(Unit) { detectTapGestures { tap() } },
+        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
     ) {
         Text(name, color = EtcColors.Text, fontSize = 22.sp, fontWeight = FontWeight.Medium)
         if (size != null) {
@@ -46,4 +47,4 @@ fun ToolReadout(name: String, size: Pair<Double, String>?, onSize: (Double) -> U
 }
 
 // GLOSSARY
-// - ToolReadout(name, size, onSize, onTap, modifier): the active tool's name and size, with drag-to-adjust.
+// - ToolReadout(name, size, onSize, onTap, modifier, alignEnd): the active tool's name and size, with drag-to-adjust.

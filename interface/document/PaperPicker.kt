@@ -43,15 +43,21 @@ import com.extemporecreare.app.ui.tools.SettingSlider
 /**
  * The paper type list: Blank, the built-in types, the user's own, and **+** to make one
  * ([PaperCreator]). [paper] is the chosen sheet and [custom] the user's type on it, if any; a choice
- * calls [select] with both.
+ * calls [select] with both. [trigger] is what opens the list, given the chosen type's name.
  */
 @Composable
-fun PaperPicker(paper: String, custom: CustomPaper?, engine: EngineBridge, select: (String, CustomPaper?) -> Unit) {
+fun PaperPicker(
+    paper: String,
+    custom: CustomPaper?,
+    engine: EngineBridge,
+    trigger: @Composable (String, () -> Unit) -> Unit = { name, open -> SettingButton("Paper type · $name", open) },
+    select: (String, CustomPaper?) -> Unit,
+) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     Box {
-        SettingButton("Paper type · ${custom?.name ?: PaperStocks.backgrounds[paper] ?: "Blank"}", { open = true })
+        trigger(custom?.name ?: PaperStocks.backgrounds[paper] ?: "Blank") { open = true }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for ((key, label) in PaperStocks.backgrounds) {
                 DropdownMenuItem(text = { Text(label) }, onClick = { open = false; select(key, null) })
@@ -120,5 +126,5 @@ private fun PaperCreator(base: String, engine: EngineBridge, onCancel: () -> Uni
 }
 
 // GLOSSARY
-// PaperPicker(paper, custom, engine, select): the paper type list, with + for a custom one.
+// PaperPicker(paper, custom, engine, trigger, select): the paper type list, opened from trigger, with + for a custom one.
 // PaperCreator(base, engine, onCancel, onSave): names a custom paper type and sets how it takes ink.

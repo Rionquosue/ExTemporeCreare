@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.geometry.Offset
@@ -77,6 +78,7 @@ import com.extemporecreare.app.ui.panels.TextureLibraryPanel
 import com.extemporecreare.app.ui.theme.EtcColors
 import com.extemporecreare.app.ui.tools.export.ExportToolSettingsPanel
 import com.extemporecreare.app.ui.topbar.BAR_HEIGHT
+import com.extemporecreare.app.ui.topbar.MenuCategory
 import com.extemporecreare.app.ui.topbar.MenuEntry
 import com.extemporecreare.app.ui.topbar.TopBar
 import kotlinx.coroutines.delay
@@ -93,8 +95,8 @@ class EditorRequests(val newDocument: () -> Unit, val saveAs: () -> Unit, val op
  * into the lower-left corner with its colour control, the tool readout beside it and the active
  * tool's settings window above the readout; its grip dragged to an edge docks it there as a toolbar
  * ([DialToolbar]), with the readout, settings and colour workspace beside it. The panels move by holding their headers and dock at
- * the workspace's edges ([MovablePanel]); focus mode hides them. While debug mode is on (switched from ADB,
- * [DebugMode]) its readout shows at the top.
+ * the workspace's edges ([MovablePanel]); the left-handed layout ([PanelLayout.leftHanded]) mirrors
+ * the dial and the panels; focus mode hides them. While debug mode is on ([DebugMode]) its readout shows at the top.
  */
 @Composable
 fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActions) {
@@ -106,10 +108,16 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
     // The workspace under the top bar: its place in the root and its size, in pixels (for the dial's grip).
     var workspaceOrigin by remember { mutableStateOf(Offset.Zero) }
     var workspaceSize by remember { mutableStateOf(IntSize.Zero) }
-    // A recovery copy of unsaved work every few minutes (§5.1).
-    LaunchedEffect(Unit) {
+    // The screen stays on while a document is open, when the settings say so.
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(state.settings.keepScreenOn) {
+        view.keepScreenOn = state.settings.keepScreenOn
+        onDispose { view.keepScreenOn = false }
+    }
+    // A recovery copy of unsaved work every few minutes (§5.1), as often as the settings say.
+    LaunchedEffect(state.settings.recoveryMinutes) {
         while (true) {
-            delay(EditorState.RECOVERY_EVERY_MS)
+            delay(state.settings.recoveryMinutes * 60_000L)
             state.saveRecovery()
         }
     }
@@ -122,7 +130,7 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
         receiver?.register()
         onDispose { receiver?.unregister() }
     }
-    // Debug mode follows its ADB switch (DebugMode), checked every second.
+    // Debug mode follows its switches (DebugMode: ADB, the Settings page), checked every second.
     LaunchedEffect(Unit) {
         while (true) {
             val on = DebugMode.isOn
@@ -136,36 +144,46 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
     Box(Modifier.fillMaxSize().background(EtcColors.Bg)) {
         AndroidView(
             factory = { EditorCanvasView(it, state) },
-            update = { it.follow(state.revision, state.camera) },
+            update = { it.follow(state.revision, state.camera, state.greyscale) },
             modifier = Modifier.fillMaxSize().padding(top = BAR_HEIGHT),
         )
         TopBar(
             menu = listOf(
-                MenuEntry("Home") { state.home() },
-                MenuEntry("New document…") { requests.newDocument() },
-                MenuEntry("Open…") { requests.open() },
-                MenuEntry("Document paper…") {
-                    val answer = EngineAnswer(state.engine.execute("document.setup"))
-                    state.show(answer.error)
-                    paperDialog = answer.okObject?.let { setup ->
-                        val paper = setup.optString("paper", "blank")
-                        paper to CustomPaper.fromJson(setup.optJSONObject("customPaper"), paper)
-                    }
-                },
-                MenuEntry("Save as…") { requests.saveAs() },
-                MenuEntry("Zoom in") { state.zoomBy(1.25) },
-                MenuEntry("Zoom out") { state.zoomBy(0.8) },
-                MenuEntry("Fit artwork") { state.fitArtwork() },
-                MenuEntry("Actual size (100 %)") { state.actualSize() },
-                MenuEntry(if (layout.focus) "Leave focus mode" else "Focus mode") { layout.toggleFocus() },
-                MenuEntry("Reset panel layout") { layout.reset() },
+                MenuCategory("File", listOf(
+                    MenuEntry("New document…") { requests.newDocument() },
+                    MenuEntry("Open…") { requests.open() },
+                    MenuEntry("Save as…") { requests.saveAs() },
+                    MenuEntry("Export…") { requests.exportFolder() },
+                    MenuEntry("Home") { state.home() },
+                )),
+                MenuCategory("Document", listOf(
+                    MenuEntry("Document paper…") {
+                        val answer = EngineAnswer(state.engine.execute("document.setup"))
+                        state.show(answer.error)
+                        paperDialog = answer.okObject?.let { setup ->
+                            val paper = setup.optString("paper", "blank")
+                            paper to CustomPaper.fromJson(setup.optJSONObject("customPaper"), paper)
+                        }
+                    },
+                )),
+                MenuCategory("View", listOf(
+                    MenuEntry("Zoom in") { state.zoomBy(1.25) },
+                    MenuEntry("Zoom out") { state.zoomBy(0.8) },
+                    MenuEntry("Fit artwork") { state.fitArtwork() },
+                    MenuEntry("Actual size (100 %)") { state.actualSize() },
+                )),
+                MenuCategory("Window", listOf(
+                    MenuEntry(if (layout.focus) "Leave focus mode" else "Focus mode") { layout.toggleFocus() },
+                    MenuEntry("Reset panel layout") { layout.reset() },
+                )),
             ),
             onSave = { state.documentUri?.let { state.save(it) } ?: requests.saveAs() },
-            onFlip = { state.flip() },
-            flipped = state.camera.flipped,
             onUndo = { state.undo() },
             onRedo = { state.redo() },
-            onExport = { requests.exportFolder() },
+            onGreyscale = { state.greyscale = !state.greyscale },
+            greyscale = state.greyscale,
+            onMirror = { state.mirror() },
+            mirrored = state.camera.flipped,
         )
         Box(
             Modifier.fillMaxSize().padding(top = BAR_HEIGHT).onGloballyPositioned {
@@ -203,6 +221,10 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                 }
             }
             val dock = layout.toolbarDock
+            // The dial's corner, and a place in from it: mirrored for the left hand.
+            val left = layout.leftHanded
+            val corner = if (left) Alignment.BottomEnd else Alignment.BottomStart
+            val at = { x: Dp, y: Dp -> Modifier.align(corner).offset(if (left) -x else x, y) }
             val readout = @Composable { m: Modifier ->
                 ToolReadout(
                     name = state.activeTool.name,
@@ -210,6 +232,7 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                     onSize = { state.show(setSize(state.engine, state.activeTool, it)); state.touched() },
                     onTap = { state.settingsOpen = !state.settingsOpen },
                     modifier = m,
+                    alignEnd = if (dock == null || dock == "top" || dock == "bottom") left else dock == "right",
                 )
             }
             val colors = @Composable { m: Modifier ->
@@ -232,36 +255,37 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
             if (dock == null) {
                 val dx = layout.dialX.dp
                 val dy = layout.dialY.dp
-                // The dial's centre sits on the workspace's bottom edge near its left, as in the mockup.
+                // The dial's centre sits on the workspace's bottom edge near its left, as in the mockup (its right for the left hand).
                 RotaryDial(
                     names = state.tools.map { it.name },
                     active = state.activeIndex,
                     onChoose = { state.chooseTool(it) },
                     onActiveTap = { state.settingsOpen = !state.settingsOpen },
-                    modifier = Modifier.align(Alignment.BottomStart).offset(DIAL_CENTRE_X - DIAL_DIAMETER / 2 + dx, DIAL_DIAMETER / 2 + dy),
+                    modifier = at(DIAL_CENTRE_X - DIAL_DIAMETER / 2 + dx, DIAL_DIAMETER / 2 + dy),
+                    mirrored = left,
                 )
                 // The inner disc: the size slider, the readout and the colour control.
                 DialSizeSlider(
                     remember(revision, state.activeIndex, state.settingsOpen) { sizeOf(state.activeTool)?.first },
                     { state.show(setSize(state.engine, state.activeTool, it)); state.touched() },
-                    Modifier.align(Alignment.BottomStart).offset(52.dp + dx, (-18).dp + dy),
+                    at(52.dp + dx, (-18).dp + dy),
                 )
-                Box(Modifier.align(Alignment.BottomStart).offset(120.dp + dx, (-30).dp + dy).size(1.dp, 132.dp).background(EtcColors.Line))
-                readout(Modifier.align(Alignment.BottomStart).offset(134.dp + dx, (-96).dp + dy))
-                Box(Modifier.align(Alignment.BottomStart).offset(134.dp + dx, (-20).dp + dy).size(60.dp), contentAlignment = Alignment.Center) {
+                Box(at(120.dp + dx, (-30).dp + dy).size(1.dp, 132.dp).background(EtcColors.Line))
+                readout(at(134.dp + dx, (-96).dp + dy))
+                Box(at(134.dp + dx, (-20).dp + dy).size(60.dp), contentAlignment = Alignment.Center) {
                     colors(Modifier.requiredSize(76.dp).scale(60f / 76f))
                 }
-                DialGrip(layout, workspaceOrigin, workspaceSize, Modifier.align(Alignment.BottomStart).offset((PanelLayout.GRIP_X_DP - 22).dp + dx, (22 - PanelLayout.GRIP_FROM_BOTTOM_DP).dp + dy))
-                DialStepper({ state.stepTool(-1) }, { state.stepTool(1) }, Modifier.align(Alignment.BottomStart).offset(DIAL_CENTRE_X + DIAL_DIAMETER / 2 + 8.dp + dx, (-12).dp + dy))
-                if (state.colorWorkspaceOpen) workspace(Modifier.align(Alignment.BottomStart).offset(16.dp + dx, (-420).dp + dy))
-                if (state.settingsOpen) settings(Modifier.align(Alignment.BottomStart).offset(DIAL_CENTRE_X + DIAL_DIAMETER / 2 + 16.dp + dx, (-72).dp + dy))
+                DialGrip(layout, workspaceOrigin, workspaceSize, at((PanelLayout.GRIP_X_DP - 22).dp + dx, (22 - PanelLayout.GRIP_FROM_BOTTOM_DP).dp + dy))
+                DialStepper({ state.stepTool(-1) }, { state.stepTool(1) }, at(DIAL_CENTRE_X + DIAL_DIAMETER / 2 + 8.dp + dx, (-12).dp + dy))
+                if (state.colorWorkspaceOpen) workspace(at(16.dp + dx, (-420).dp + dy))
+                if (state.settingsOpen) settings(at(DIAL_CENTRE_X + DIAL_DIAMETER / 2 + 16.dp + dx, (-72).dp + dy))
             } else {
                 // The dial docked as a toolbar: its readout, colour workspace and settings beside it.
                 val (bar, beside, above) = when (dock) {
                     "left" -> Triple(Alignment.CenterStart, Alignment.BottomStart, Alignment.TopStart)
                     "right" -> Triple(Alignment.CenterEnd, Alignment.BottomEnd, Alignment.TopEnd)
-                    "top" -> Triple(Alignment.TopCenter, Alignment.TopStart, Alignment.TopStart)
-                    else -> Triple(Alignment.BottomCenter, Alignment.BottomStart, Alignment.BottomStart)
+                    "top" -> (if (left) Alignment.TopEnd else Alignment.TopStart).let { Triple(Alignment.TopCenter, it, it) }
+                    else -> Triple(Alignment.BottomCenter, corner, corner)
                 }
                 val inward = when (dock) {
                     "left" -> DpOffset(TOOLBAR_REACH, 0.dp)
@@ -280,10 +304,12 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                     colors = colors,
                     modifier = Modifier.align(bar).padding(8.dp),
                 )
-                val side = if (dock == "top" || dock == "bottom") 16.dp else 0.dp
+                val flat = dock == "top" || dock == "bottom"
+                val away = if (left) -1 else 1
+                val side = if (flat) 16.dp * away else 0.dp
                 readout(Modifier.align(beside).offset(inward.x + side, inward.y + (16 * along).dp))
                 if (state.settingsOpen) settings(Modifier.align(beside).offset(inward.x + side, inward.y + (72 * along).dp))
-                if (state.colorWorkspaceOpen) workspace(Modifier.align(above).offset(inward.x + if (dock == "top" || dock == "bottom") 240.dp else 0.dp, inward.y + if (dock == "left" || dock == "right") 16.dp else 0.dp))
+                if (state.colorWorkspaceOpen) workspace(Modifier.align(above).offset(inward.x + if (flat) 240.dp * away else 0.dp, inward.y + if (flat) 0.dp else 16.dp))
             }
             if (state.debugOn) {
                 DebugOverlay(state.penReading, state.activeTool.name, state.camera.zoom, state.renderMs, Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
@@ -402,4 +428,4 @@ private fun findCurrent(rows: JSONArray): JSONObject? {
 // - EditorScreen(state, requests, board): the editor workspace; board: the Reference board panel's actions. Registers the ADB section-timing hook (ProfileReceiver) while open.
 // - layersActions(state, layout): the Layers panel's engine commands (Texture opens the Texture library).
 // - findCurrent(rows): the current row.
-// - DIAL_CENTRE_X: the rotary dial's centre from the left edge, 35 dp (on the bottom edge).
+// - DIAL_CENTRE_X: the rotary dial's centre from the left edge (the right one for the left hand), 35 dp (on the bottom edge).

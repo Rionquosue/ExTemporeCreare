@@ -81,6 +81,9 @@ class EngineBridge : AutoCloseable {
      */
     fun newDocument(settingsJson: String): String = nativeNewDocument(live(), settingsJson)
 
+    /** The open documents → `{"ok": [{"index", "title", "path" (its URI, or null), "modified", "active"}]}`. */
+    fun documents(): String = nativeDocuments(live())
+
     /** The artwork camera the active document keeps → `{"ok": {"x", "y", "zoom"} | null}`. */
     fun view(): String = nativeView(live())
 
@@ -103,6 +106,12 @@ class EngineBridge : AutoCloseable {
         require(out.isDirect) { "the thumbnail buffer must be direct" }
         return nativeThumbnail(live(), id, size, out)
     }
+
+    /**
+     * Let the undo steps of the open documents keep at most [bytes] of memory together
+     * → `{"budget"}` in bytes. The oldest steps over it go.
+     */
+    fun setHistoryBudget(bytes: Long): String = nativeSetHistoryBudget(live(), bytes)
 
     /** The paint defaults the tools paint with → `{"ok": {"stroke": "#rrggbb"|null, "fill": "#rrggbb"|null}}` (primary: stroke, alternate: fill). */
     fun paintDefaults(): String = nativePaintDefaults(live())
@@ -219,8 +228,10 @@ class EngineBridge : AutoCloseable {
         @JvmStatic private external fun nativeState(handle: Long): String
         @JvmStatic private external fun nativeOverlays(handle: Long, view: String): String
         @JvmStatic private external fun nativeNewDocument(handle: Long, settings: String): String
+        @JvmStatic private external fun nativeDocuments(handle: Long): String
         @JvmStatic private external fun nativeView(handle: Long): String
         @JvmStatic private external fun nativeSetView(handle: Long, camera: String): String
+        @JvmStatic private external fun nativeSetHistoryBudget(handle: Long, bytes: Long): String
         @JvmStatic private external fun nativeLayers(handle: Long): String
         @JvmStatic private external fun nativePaintDefaults(handle: Long): String
         @JvmStatic private external fun nativeSetPaintDefaults(handle: Long, values: String): String
@@ -267,7 +278,9 @@ class EngineBridge : AutoCloseable {
 // - overlays(viewJson): what the active tool draws over the canvas → JSON answer.
 // - render(x, y, width, height, scale, out): draw part of the active document into a direct buffer.
 // - newDocument(settingsJson): a finite or infinite document → JSON answer.
+// - documents(): the open documents and which have unsaved changes → JSON answer.
 // - view(), setView(cameraJson): the artwork camera kept with the document.
+// - setHistoryBudget(bytes): the most memory the undo steps may keep → JSON answer.
 // - layers(): the Layers panel's rows → JSON answer.
 // - thumbnail(id, size, out): a Layers panel row's thumbnail into a direct buffer.
 // - paintDefaults(), setPaintDefaults(valuesJson): the primary (stroke) and alternate (fill) colours → JSON answer.
@@ -281,4 +294,4 @@ class EngineBridge : AutoCloseable {
 // - setPresetsRoot(path): set the built-in presets folder.
 // - boardNew, boardRead, boardWrite, boardLinks, boardRelink, boardFindMissing: reference boards (.etcr) on file paths;
 //   read and write take the folder embedded images are kept in.
-// - nativeCreate, nativeDestroy, nativeSetPresetsRoot, nativeExecute, nativePointer, nativeSelectTool, nativeToolOptions, nativeSetToolOption, nativeState, nativeOverlays, nativeNewDocument, nativeView, nativeSetView, nativeLayers, nativePaintDefaults, nativeSetPaintDefaults, nativePaint* (Begin, Add, Pixels, Step, End, Cancel), nativeOpen, nativeSave, nativeSaveFinish, nativeValidate, nativeBoard*, nativeRender, nativeThumbnail: the JNI functions in engine/crates/bridge/src/jni_exports.rs.
+// - nativeCreate, nativeDestroy, nativeSetPresetsRoot, nativeExecute, nativePointer, nativeSelectTool, nativeToolOptions, nativeSetToolOption, nativeState, nativeOverlays, nativeNewDocument, nativeDocuments, nativeView, nativeSetView, nativeSetHistoryBudget, nativeLayers, nativePaintDefaults, nativeSetPaintDefaults, nativePaint* (Begin, Add, Pixels, Step, End, Cancel), nativeOpen, nativeSave, nativeSaveFinish, nativeValidate, nativeBoard*, nativeRender, nativeThumbnail: the JNI functions in engine/crates/bridge/src/jni_exports.rs.

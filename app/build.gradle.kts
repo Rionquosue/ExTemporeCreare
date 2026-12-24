@@ -53,6 +53,8 @@ android {
             java.directories += listOf("../interface", "../components", "../tools")
             // tools/Libraries/presets → assets/presets
             assets.directories += "../tools/Libraries"
+            // bundleLicences: assets/licences
+            assets.directories += layout.buildDirectory.dir("licences").get().asFile.path
             jniLibs.directories += layout.buildDirectory.dir("engine/jniLibs").get().asFile.path
         }
     }
@@ -95,8 +97,27 @@ val buildEngine = tasks.register<Exec>("buildEngine") {
     )
 }
 
+/** Copy the licence texts of the app and what it ships into build/licences/licences, packaged as assets for the Settings page. */
+val bundleLicences = tasks.register<Sync>("bundleLicences") {
+    description = "Collects the licence texts the Settings page shows."
+    into(layout.buildDirectory.dir("licences/licences"))
+    fun text(path: String, name: String) = from(rootProject.file(path)) { rename { name } }
+    text("LICENSE", "app-gpl-3.0.txt")
+    text("engine/NOTICE", "engine-notice.txt")
+    text("engine/LICENSE-MIT", "engine-mit.txt")
+    text("engine/LICENSE-APACHE", "apache-2.0.txt")
+    text("engine/licenses/jpeg-encoder-0.6.1/LICENSE-MIT", "jpeg-encoder-mit.txt")
+    text("engine/licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt", "jpeg-encoder-ijg.txt")
+    text("engine/licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt", "jpeg-encoder-simd.txt")
+    text("engine/licenses/pdf-backend/hayro-syntax/LICENSE-MIT", "hayro-mit.txt")
+    text("engine/licenses/pdf-backend/hayro-cmap/LICENSE.txt", "hayro-cmap.txt")
+    text("fonts/OFL-Inter.txt", "font-inter.txt")
+    text("fonts/OFL-SourceSans3.txt", "font-source-sans.txt")
+    text("fonts/OFL-SourceSerif4.txt", "font-source-serif.txt")
+}
+
 tasks.named("preBuild") {
-    dependsOn(buildEngine)
+    dependsOn(buildEngine, bundleLicences)
 }
 
 // GLOSSARY
@@ -105,4 +126,5 @@ tasks.named("preBuild") {
 // - abiFilters: arm64-v8a (tablets and phones) and x86_64 (emulators).
 // - sourceSets.main: Kotlin from interface/, components/, tools/; assets from tools/Libraries (presets/); jniLibs from build/engine/jniLibs.
 // - dependencies: Compose (BOM 2026.11.01), core-ktx 1.19.1, activity-compose 1.13.0, material3.
+// - bundleLicences: copies the licence texts into build/licences/licences (assets/licences) before every build.
 // - buildEngine: builds libetcbridge.so with cargo-ndk before every build (preBuild), with the NDK of ndkVersion as ANDROID_NDK_HOME.

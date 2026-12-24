@@ -52,7 +52,7 @@ fun DialGrip(layout: PanelLayout, origin: Offset, area: IntSize, modifier: Modif
             .size(44.dp)
             .onGloballyPositioned { centre = it.boundsInRoot().center - origin }
             .semantics { contentDescription = "Dial grip: hold and drag to move the dial, or to an edge to dock it as a toolbar" }
-            .pointerInput(area, origin) {
+            .pointerInput(area, origin, layout.leftHanded) {
                 val reach = DOCK_REACH.toPx()
                 detectDragGesturesAfterLongPress(
                     onDragStart = { at = centre },
@@ -68,7 +68,7 @@ fun DialGrip(layout: PanelLayout, origin: Offset, area: IntSize, modifier: Modif
                                 layout.toolbarDock != null -> {
                                     // Undocked: the rotary dial's grip where the finger let go.
                                     layout.dockToolbar(null)
-                                    layout.placeDial(end.x.toDp().value - PanelLayout.GRIP_X_DP, end.y.toDp().value - (h - PanelLayout.GRIP_FROM_BOTTOM_DP), w * 0.6f, h * 0.6f)
+                                    layout.placeDial((if (layout.leftHanded) w - end.x.toDp().value else end.x.toDp().value) - PanelLayout.GRIP_X_DP, end.y.toDp().value - (h - PanelLayout.GRIP_FROM_BOTTOM_DP), w * 0.6f, h * 0.6f)
                                 }
                                 else -> layout.placeDial(layout.dialX, layout.dialY, w * 0.6f, h * 0.6f)
                             }
@@ -84,7 +84,7 @@ fun DialGrip(layout: PanelLayout, origin: Offset, area: IntSize, modifier: Modif
                         // The rotary dial follows the grip anywhere in the workspace while it moves.
                         with(density) {
                             val (w, h) = area.width.toDp().value to area.height.toDp().value
-                            layout.moveDialFreely(delta.x.toDp().value, delta.y.toDp().value, w, h)
+                            layout.moveDialFreely(if (layout.leftHanded) -delta.x.toDp().value else delta.x.toDp().value, delta.y.toDp().value, w, h)
                         }
                     }
                 }

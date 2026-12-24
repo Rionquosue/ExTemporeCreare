@@ -21,7 +21,7 @@ The mockup demonstrates interaction and appearance; it does not establish that e
 - **Functionality first:** the editor shows no branding; the app's identity belongs to the opening splash.
 - **Tablet first:** primary tasks MUST work with touch and stylus, without hover, right-click or a keyboard.
 - **Modular workspace:** panels can float, collapse and dock; their state survives rearrangement.
-- **Direct essentials:** keep Menu, Undo, Redo, Save, view Flip and Export accessible.
+- **Direct essentials:** keep Menu, Save, Undo, Redo, the greyscale view and the horizontal mirror on the top bar. Export is in the main menu.
 - **Contextual detail:** reveal settings near the relevant control instead of adding permanent inspectors.
 - **Non-destructive editing:** distinguish document changes, view changes and output-region changes.
 - **Consistent state:** active tools, selected items, disabled controls and save results must be intelligible.
@@ -76,7 +76,7 @@ Blur and transparency MUST NOT make labels unreadable over artwork. Use an opaqu
 | Component | Default location / presentation | Behaviour |
 | --- | --- | --- |
 | Artwork canvas | Central, largest available area | Finite artboard or infinite drawing surface |
-| Essential actions | Compact top bar | Menu at far left; Undo, Redo, Save, Flip and Export grouped beside it |
+| Essential actions | Compact top bar | Menu at far left; Save, Undo and Redo as labelled pills beside it, then round switches for the greyscale view (a contrast circle) and the horizontal mirror |
 | Branding | Opening splash only | None in the editor: functionality first |
 | Rotary tool dial | Cropped into the lower-left corner | Rotation selects the tool beneath a fixed active sight |
 | Tool readout | Immediately beside the dial | Active tool name, relevant value and quick adjustment |
@@ -85,11 +85,22 @@ Blur and transparency MUST NOT make labels unreadable over artwork. Use an opaqu
 | Texture library | Floating upper-left panel | Collapsible preset browser |
 | Reference board | Lower-right panel | Collapsible independent reference workspace |
 | Colour workspace | Opens near the dial | Picker, swatches, history and mixing pad |
-| Main menu | Opens from the leftmost Menu control | Secondary commands, view controls and layout reset |
+| Main menu | Pop-up window directly under the leftmost Menu control | Commands grouped in categories: categories on the left, the chosen category’s commands on the right |
 
 Do not require a permanent full-height sidebar. Do not restore the obsolete separate layer inspector or a permanent zoom strip; zoom commands remain available through the menu and supported navigation inputs.
 
 The desktop mockup’s top bar is approximately 51 px high. The Layers panel is approximately 368 px wide, reducing at narrower widths. These are starting proportions, subject to touch readability.
+
+The main menu uses the categories familiar from Photoshop and Clip Studio Paint:
+
+| Category | Commands |
+| --- | --- |
+| File | New document…, Open…, Save as…, Export…, Home |
+| Document | Document paper… |
+| View | Zoom in, Zoom out, Fit artwork, Actual size |
+| Window | Focus mode / Leave focus mode, Reset panel layout |
+
+The window keeps one size while categories change, uses the colour tokens of §3.1, and closes on a command, a tap outside or Back. A new command goes in the category it belongs to; commands already on the top bar are not repeated in the menu.
 
 **Canvas focus mode** hides floating panels while retaining the rotary dial, its colour control and essential actions. Exiting focus mode MUST restore the previous panel arrangement.
 
@@ -106,11 +117,13 @@ The desktop mockup’s top bar is approximately 51 px high. The Layers panel is 
 
 Resume MUST preserve unsaved work, document, camera, active tool and panel state. Backgrounding alone MUST NOT return the user to the splash.
 
+When New Document, Open or a recent file would replace a document with unsaved changes, ask first: **Save**, **Discard** or **Cancel**. Going Home keeps the document open. A document’s recovery copy is removed once it is saved or discarded.
+
 ### 5.2 Splash layout
 
 Present, in order:
 
-1. ETC identity and the primary actions **New Document** and **Open**.
+1. ETC identity and the primary actions **New Document** and **Open**, with **Back to document** while one is open.
 2. Up to **ten recent saved files**, arranged in **two rows of five** on tablet landscape.
 3. A separate **Settings** control below the recent-file area.
 
@@ -121,17 +134,17 @@ Recent files are ordered newest first and should show thumbnail, name and date. 
 | Control | Required presentation |
 | --- | --- |
 | Name | Editable; default `Untitled` |
-| Canvas mode | Finite / Infinite |
-| Preset | Populates editable document settings |
-| Width and height | Positive values; finite canvas only |
-| Units | `px`, `in`, `cm`, `mm` |
-| Resolution | PPI; show resulting pixel dimensions |
-| Orientation | Swap finite width and height |
-| Colour profile and bit depth | Only capabilities supported by the engine |
-| Background | Transparent or selected solid colour |
-| Create / Cancel | Clear commit and dismissal controls |
+| Document type | Two tabs under the name: **Normal** and **Infinite**; each shows only its own settings |
+| Preset | Normal only; populates editable document settings |
+| Width and height | Normal only; positive values, with a Swap button; show the pixel dimensions when the unit is not `px` |
+| Units | `px`, `in`, `cm`, `mm`, in a dropdown on the width and height fields |
+| PPI / DPI | Defaults to 300 |
+| Colour space | Dropdown of the RGB and CMYK spaces the engine supports |
+| Background: Paper | Paper type; **Blank** uses no paper engine |
+| Background: Colour | Recolours the chosen paper; with Blank it is a flat colour, or transparent when none is chosen |
+| Cancel / Create | Large buttons, always in view |
 
-Infinite mode disables irrelevant outer-dimension fields and explains that slices define finite export output. Settings SHOULD support reusable document defaults. Device limits and validation errors must be visible before creation.
+The Infinite tab has only PPI / DPI, Colour space and Background. The window opens with the settings last used, except PPI / DPI, which starts at 300. Device limits and validation errors must be visible before creation.
 
 ## 6. Rotary tool system
 
@@ -283,14 +296,15 @@ Keep controls reachable after window resize, orientation changes and undocking. 
 - Provide accessible names for icon buttons, visible keyboard focus and clear selected/expanded states.
 - Use brief toasts for successful actions; use persistent, actionable messages for errors needing correction.
 - Save status must reflect actual save completion. Never report an unsuccessful operation as saved.
-- View Flip mirrors the view only; it does not rewrite artwork geometry or mirror the exported image.
+- The horizontal mirror mirrors the view across the document’s own up/down axis, whatever the view’s rotation. It does not rewrite artwork geometry or mirror the exported image.
+- The greyscale view shows the canvas without colour. It changes neither the artwork nor exports.
 
 ## 12. State and persistence
 
 | State | Owner / required behaviour |
 | --- | --- |
 | Artwork, layer hierarchy, effects and export slices | `.etc` document |
-| Saved artwork camera | `.etc`, under `workspace.artworkViewport`; document-space centre, zoom and supported view rotation/flip |
+| Saved artwork camera | `.etc`, under `workspace.artworkViewport`; document-space centre, zoom, view rotation and horizontal mirror |
 | Reference images, layout and reference camera | Independent `.etcr` board |
 | Panel positions, docking and collapse state | Workspace/application preferences |
 | Tool preferences and recent files | Application/session state |
@@ -330,7 +344,9 @@ These recommendations are additions for review, not measurements claimed from th
 ## 14. Acceptance checklist
 
 - [ ] Cold launch shows New Document, Open, up to ten recents and Settings; returning from sleep resumes directly.
-- [ ] Finite and infinite document setup clearly distinguish dimensions and export bounds.
+- [ ] New Document’s Normal and Infinite tabs each show only their own settings.
+- [ ] Unsaved changes are never replaced without Save, Discard or Cancel.
+- [ ] The main menu pops up under Menu, and every command is in its category.
 - [ ] Rotating the dial changes tools at the fixed 45° sight; tapping inactive slots does not.
 - [ ] Colour single/double taps do not conflict; quick size adjustment does not rotate or move the dial.
 - [ ] Every drawing tool shows its stroke in real time while drawing, and the finished stroke never blinks out before the committed artwork appears.

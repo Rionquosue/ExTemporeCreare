@@ -21,11 +21,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,8 +57,6 @@ fun ColorWorkspace(primary: String?, alternate: String?, library: ColorLibrary, 
     var target by remember { mutableStateOf("primary") }
     var libraryVersion by remember { mutableIntStateOf(0) }
     val current = (if (target == "primary") primary else alternate) ?: "#000000"
-    val hsv = remember(current) { ColorMath.toHsv(ColorMath.parse(current) ?: intArrayOf(0, 0, 0)) }
-    var hue by remember(current) { mutableFloatStateOf(hsv[0]) }
     val set = { hex: String -> onSet(target, hex) }
     Column(
         modifier
@@ -72,9 +72,7 @@ fun ColorWorkspace(primary: String?, alternate: String?, library: ColorLibrary, 
             SettingButton("Close", onClose)
         }
         SettingChoice("Editing", listOf("primary" to "Primary", "alternate" to "Alternate"), target) { target = it }
-        SvSquare(hue, hsv[1], hsv[2]) { s, v -> set(ColorMath.fromHsv(hue, s, v)) }
-        HueBar(hue) { h -> hue = h; set(ColorMath.fromHsv(h, hsv[1].coerceAtLeast(0.01f), hsv[2].coerceAtLeast(0.01f))) }
-        NumericInput(current, set)
+        ColorPicker(current, 0.01f, set)
         Text("Swatches", color = EtcColors.Muted, fontSize = 11.sp)
         val swatches = remember(libraryVersion) { library.swatches() }
         ChipRow(swatches, onTap = set, onLongPress = { library.removeSwatch(it); libraryVersion++ }) {
@@ -90,15 +88,40 @@ fun ColorWorkspace(primary: String?, alternate: String?, library: ColorLibrary, 
     }
 }
 
+/**
+ * The square, hue bar and numbers that pick a colour, one under the other in the caller's column:
+ * [current] is the colour now, [set] gives another. A hue chosen on a black, white or grey gives it
+ * at least [least] saturation and value, so that the hue shows.
+ */
+@Composable
+internal fun ColorPicker(current: String, least: Float, set: (String) -> Unit) {
+    val hsv = remember(current) { ColorMath.toHsv(ColorMath.parse(current) ?: intArrayOf(0, 0, 0)) }
+    // The bar keeps the hue chosen on it: a grey has none of its own, and a dark colour's is only rough.
+    var hue by remember { mutableFloatStateOf(hsv[0]) }
+    var chosen by remember { mutableStateOf(current) }
+    SideEffect {
+        if (!current.equals(chosen, ignoreCase = true)) {
+            chosen = current
+            if (hsv[1] > 0.02f && hsv[2] > 0.02f) hue = hsv[0]
+        }
+    }
+    val choose = { hex: String -> chosen = hex; set(hex) }
+    SvSquare(hue, hsv[1], hsv[2]) { s, v -> choose(ColorMath.fromHsv(hue, s, v)) }
+    HueBar(hue) { h -> hue = h; choose(ColorMath.fromHsv(h, hsv[1].coerceAtLeast(least), hsv[2].coerceAtLeast(least))) }
+    NumericInput(current, set)
+}
+
 /** The saturation/value square for [hue], its marker at [s], [v]; dragging sets them. */
 @Composable
 private fun SvSquare(hue: Float, s: Float, v: Float, onPick: (Float, Float) -> Unit) {
     val pure = Color(android.graphics.Color.parseColor(ColorMath.fromHsv(hue, 1f, 1f)))
+    // A drag goes on while the colour it picks changes [hue] and [onPick].
+    val picked by rememberUpdatedState(onPick)
     Canvas(
-        Modifier.fillMaxWidth().height(160.dp).pointerInput(hue) {
-            val pick = { p: Offset -> onPick((p.x / size.width).coerceIn(0f, 1f), 1f - (p.y / size.height).coerceIn(0f, 1f)) }
+        Modifier.fillMaxWidth().height(160.dp).pointerInput(Unit) {
+            val pick = { p: Offset -> picked((p.x / size.width).coerceIn(0f, 1f), 1f - (p.y / size.height).coerceIn(0f, 1f)) }
             detectDragGestures(onDragStart = pick) { change, _ -> pick(change.position) }
-        }.pointerInput(hue) { detectTapGestures { p -> onPick((p.x / size.width).coerceIn(0f, 1f), 1f - (p.y / size.height).coerceIn(0f, 1f)) } },
+        }.pointerInput(Unit) { detectTapGestures { p -> picked((p.x / size.width).coerceIn(0f, 1f), 1f - (p.y / size.height).coerceIn(0f, 1f)) } },
     ) {
         drawRect(Brush.horizontalGradient(listOf(Color.White, pure)))
         drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
@@ -110,9 +133,10 @@ private fun SvSquare(hue: Float, s: Float, v: Float, onPick: (Float, Float) -> U
 @Composable
 private fun HueBar(hue: Float, onPick: (Float) -> Unit) {
     val stops = (0..6).map { Color(android.graphics.Color.parseColor(ColorMath.fromHsv(it * 60f % 360f, 1f, 1f))) }
+    val picked by rememberUpdatedState(onPick)
     Canvas(
         Modifier.fillMaxWidth().height(18.dp).pointerInput(Unit) {
-            val pick = { p: Offset -> onPick((p.x / size.width).coerceIn(0f, 1f) * 359.9f) }
+            val pick = { p: Offset -> picked((p.x / size.width).coerceIn(0f, 1f) * 359.9f) }
             detectDragGestures(onDragStart = pick) { change, _ -> pick(change.position) }
         },
     ) {
@@ -127,14 +151,14 @@ private fun HueBar(hue: Float, onPick: (Float) -> Unit) {
 private fun NumericInput(current: String, set: (String) -> Unit) {
     var text by remember(current) { mutableStateOf(current) }
     val rgb = ColorMath.parse(current) ?: intArrayOf(0, 0, 0)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(text, { text = it; if (ColorMath.parse(it) != null) set(if (it.startsWith("#")) it.lowercase() else "#" + it.lowercase()) }, label = { Text("Hex") }, singleLine = true, modifier = Modifier.width(110.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(text, { text = it; if (ColorMath.parse(it) != null) set(if (it.startsWith("#")) it.lowercase() else "#" + it.lowercase()) }, label = { Text("Hex") }, singleLine = true, modifier = Modifier.width(100.dp))
         for ((i, label) in listOf("R", "G", "B").withIndex()) {
             var part by remember(current) { mutableStateOf(rgb[i].toString()) }
             OutlinedTextField(part, { t ->
                 part = t
                 t.toIntOrNull()?.takeIf { it in 0..255 }?.let { n -> val c = rgb.copyOf(); c[i] = n; set(ColorMath.hex(c[0], c[1], c[2])) }
-            }, label = { Text(label) }, singleLine = true, modifier = Modifier.width(58.dp))
+            }, label = { Text(label) }, singleLine = true, modifier = Modifier.weight(1f))
         }
     }
 }
@@ -164,6 +188,7 @@ private fun ChipRow(colors: List<String>, onTap: (String) -> Unit, onLongPress: 
 
 // GLOSSARY
 // - ColorWorkspace(primary, alternate, library, onSet, onClose, modifier): the colour workspace.
+// - ColorPicker(current, least, set): the square, hue bar and numbers, also New Document's; keeps the chosen hue.
 // - SvSquare(hue, s, v, onPick): saturation/value square.
 // - HueBar(hue, onPick): the hue bar.
 // - NumericInput(current, set): hex and R, G, B entry.

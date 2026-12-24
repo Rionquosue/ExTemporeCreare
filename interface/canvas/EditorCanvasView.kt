@@ -5,8 +5,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
@@ -15,10 +18,15 @@ import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import com.extemporecreare.app.components.debug.DebugMode
 import com.extemporecreare.app.components.debug.PenReading
 import com.extemporecreare.app.components.debug.Profiler
 import com.extemporecreare.app.components.engine.EngineBridge
+import com.extemporecreare.app.components.settings.EraserEnd
+import com.extemporecreare.app.components.settings.FingerUse
+import com.extemporecreare.app.components.settings.PenButton
+import com.extemporecreare.app.components.settings.TwistTurn
 import com.extemporecreare.app.components.tools.DrawsLive
 import com.extemporecreare.app.components.tools.LivePath
 import com.extemporecreare.app.components.tools.ToolPointer
@@ -26,8 +34,11 @@ import com.extemporecreare.app.components.tools.RasterStrokeTool
 import com.extemporecreare.app.tools.crop.CropTool
 import com.extemporecreare.app.tools.export.ExportTool
 import com.extemporecreare.app.ui.editor.EditorState
+import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.sin
 
@@ -36,8 +47,10 @@ import kotlin.math.sin
  * while a render is pending the last one is drawn moved to the camera), with the active tool's
  * overlays, the stroke being drawn (the Brush's pixels, or a path tool's [LivePath]), the Crop
  * tool's canvas box and the Export tool's slices on top. A finished stroke stays drawn until a
- * render that includes it arrives, so it never blinks out. A stylus or one finger draws with the
- * active tool; two fingers pan, pinch-zoom and twist-rotate the view.
+ * render that includes it arrives, so it never blinks out. A pen draws with the active tool, its
+ * button and eraser end doing what the settings say; one finger draws too, or moves the canvas;
+ * two fingers pan, pinch-zoom and twist-rotate the view; a two-finger tap undoes and a three-finger
+ * tap redoes, when switched on ([AppSettings][com.extemporecreare.app.components.settings.AppSettings]).
  */
 @SuppressLint("ViewConstructor")
 class EditorCanvasView(context: Context, private val state: EditorState) : View(context) {
@@ -76,15 +89,48 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         strokeJoin = Paint.Join.ROUND
     }
 
-    /** What the current touch does: draw (pointer id) or navigate (two fingers' last centre and span). */
-    private var drawing: Int? = null
+    /** What the current touch does, the pointer doing it and where it last was, and two fingers' last centre and span. */
+    private var touch = Touch.NONE
+    private var pointer = -1
+    private var lastX = 0f
+    private var lastY = 0f
     private var navigating: Fingers? = null
+
+    /** While two fingers turn the view: the rotation they have turned it to, before it catches at a straight one. */
+    private var turned = 0.0
+
+    /**
+     * Telling a tap from a stroke: whether the touch may still be a tap, where its pointers landed,
+     * the most fingers it had, the camera it began with, and a first finger's events held back
+     * until it moves or [HOLD_MS] pass.
+     */
+    private var tapping = false
+    private val landed = HashMap<Int, PointF>()
+    private var mostFingers = 0
+    private var touchCamera = state.camera
+    private val held = ArrayList<MotionEvent>()
+    private val release = Runnable { releaseHeld(); refresh() }
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+
+    /** The colour being picked with the pen's button. */
+    private var picking: Picked? = null
+    private val pickPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    /** Rendered pixels per screen pixel (the canvas quality; the settings are changed away from the editor). */
+    private val quality = state.settings.canvasQuality.scale
 
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val overlays = OverlayPainter()
 
-    /** Follow the editor: refresh when the [revision] or [camera] the screen holds moved on. */
-    fun follow(revision: Int, camera: Camera) {
+    /** Draws the canvas in greyscale; null for colour. */
+    private var greyPaint: Paint? = null
+
+    /** Follow the editor: refresh when the [revision] or [camera] the screen holds moved on, or the view turned [grey] or back. */
+    fun follow(revision: Int, camera: Camera, grey: Boolean) {
+        if (grey != (greyPaint != null)) {
+            greyPaint = if (grey) Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }) } else null
+            invalidate()
+        }
         if (revision != renderedRevision || camera != renderedCamera) refresh()
     }
 
@@ -108,12 +154,13 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         val (w, h, cam, rev) = Quad(width, height, state.camera, state.revision)
         worker.execute {
             val started = System.nanoTime()
-            // The view's document area (its bounding box when the view is rotated) at the camera's zoom.
+            // The view's document area (its bounding box when the view is rotated) at the camera's zoom and the canvas quality.
             val v = cam.viewport(w, h)
-            val rw = kotlin.math.ceil(v[2] * cam.zoom).toInt().coerceAtLeast(1)
-            val rh = kotlin.math.ceil(v[3] * cam.zoom).toInt().coerceAtLeast(1)
+            val scale = cam.zoom * quality
+            val rw = kotlin.math.ceil(v[2] * scale).toInt().coerceAtLeast(1)
+            val rh = kotlin.math.ceil(v[3] * scale).toInt().coerceAtLeast(1)
             val buffer = EngineBridge.renderBuffer(rw, rh)
-            val ok = Profiler.time("render.engine") { state.engine.render(v[0], v[1], rw, rh, cam.zoom, buffer) }
+            val ok = Profiler.time("render.engine") { state.engine.render(v[0], v[1], rw, rh, scale, buffer) }
             val bmp = if (ok) Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888).also { buffer.rewind(); it.copyPixelsFromBuffer(buffer) } else null
             val ms = (System.nanoTime() - started) / 1_000_000
             main.post {
@@ -135,20 +182,17 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         Profiler.strokeLive = (state.activeTool as? RasterStrokeTool<*>)?.live != null
         // Wet ink moves on with time, and a stroke that has dried is kept.
         Profiler.time("ui.tickTools") { state.tickTools(android.os.SystemClock.uptimeMillis()) }
-        canvas.drawColor(SURROUND)
+        // The workspace colour stays inside the view, off the system bars.
+        canvas.clipRect(0, 0, width, height)
+        val grey = greyPaint?.let { canvas.saveLayer(null, it) }
+        canvas.drawColor(state.settings.workspaceColour.argb)
         val cam = state.camera
         // The last render, moved from its camera to the current one.
         val bmp = rendered
         val rc = renderedCamera
         if (bmp != null && rc != null) {
             canvas.save()
-            // Bitmap pixels → document points (the render's area at its zoom) → screen.
-            val v = rc.viewport(width, height)
-            val m = android.graphics.Matrix()
-            m.postScale((1 / rc.zoom).toFloat(), (1 / rc.zoom).toFloat())
-            m.postTranslate(v[0].toFloat(), v[1].toFloat())
-            m.postConcat(cam.matrix(width, height))
-            canvas.concat(m)
+            canvas.concat(renderMatrix(rc))
             canvas.drawBitmap(bmp, 0f, 0f, bitmapPaint)
             canvas.restore()
         }
@@ -165,8 +209,19 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         val drawingPath = followLivePath()
         if (drawingPath != null) drawPath(canvas, drawingPath, cam) else overlays.draw(canvas, state.engine.overlays(state.viewJson()), cam.matrix(width, height))
         heldPath?.let { drawPath(canvas, it, cam) }
+        grey?.let { canvas.restoreToCount(it) }
+        drawPicked(canvas)
         // While the Ink Brush's wet ink moves, draw again next frame.
         if ((state.activeTool as? RasterStrokeTool<*>)?.wantsFrames == true) postInvalidateOnAnimation()
+    }
+
+    /** The last render's bitmap pixels, made for camera [rc] → document points → the screen now. */
+    private fun renderMatrix(rc: Camera): Matrix = Matrix().apply {
+        val v = rc.viewport(width, height)
+        val scale = (1 / (rc.zoom * quality)).toFloat()
+        postScale(scale, scale)
+        postTranslate(v[0].toFloat(), v[1].toFloat())
+        postConcat(state.camera.matrix(width, height))
     }
 
     /**
@@ -331,47 +386,241 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        when (e.actionMasked) {
+        // Samsung's S Pen sends actions of its own while its button is held.
+        val action = SPEN_ACTIONS[e.actionMasked] ?: e.actionMasked
+        val button = action != e.actionMasked || e.buttonState and PEN_BUTTONS != 0
+        when (action) {
             MotionEvent.ACTION_DOWN -> {
-                drawing = e.getPointerId(0)
-                send(ToolPointer.Kind.DOWN, e, 0)
+                touchCamera = state.camera
+                landed.clear()
+                mostFingers = 1
+                tapping = isFinger(e, 0)
+                land(e, 0)
+                begin(e, 0, button)
             }
-            MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2 && e.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) {
-                // A second finger: the touch navigates; a stroke the first finger began ends here.
-                drawing?.let { id -> e.findPointerIndex(id).takeIf { it >= 0 }?.let { send(ToolPointer.Kind.UP, e, it) } }
-                drawing = null
-                navigating = centreAndSpan(e)
+            MotionEvent.ACTION_POINTER_DOWN -> pointerLanded(e, e.actionIndex, button)
+            MotionEvent.ACTION_MOVE -> moved(e)
+            MotionEvent.ACTION_POINTER_UP -> pointerLifted(e, e.actionIndex)
+            MotionEvent.ACTION_UP -> {
+                end(e, e.actionIndex)
+                if (tapping && state.settings.tapUndo && e.eventTime - e.downTime <= TAP_MS) tapped()
             }
-            MotionEvent.ACTION_MOVE -> {
-                val nav = navigating
-                if (nav != null && e.pointerCount >= 2) {
-                    // Two fingers move the view: pan, pinch zoom, twist rotate.
-                    val now = centreAndSpan(e)
-                    val factor = if (nav.span > 0f) (now.span / nav.span).toDouble() else 1.0
-                    val turn = Camera.normalized(now.angle - nav.angle)
-                    state.camera = state.camera.navigated(nav.x, nav.y, now.x, now.y, factor, turn, width, height)
-                    navigating = now
-                } else {
-                    drawing?.let { id -> e.findPointerIndex(id).takeIf { it >= 0 }?.let { i -> sendHistory(e, i) } }
-                }
+            MotionEvent.ACTION_CANCEL -> {
+                // What was held back or being picked is dropped; a stroke begun ends here.
+                picking = null
+                if (held.isNotEmpty()) dropHeld() else e.findPointerIndex(pointer).takeIf { it >= 0 }?.let { end(e, it) }
+                touch = Touch.NONE
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                drawing?.let { id -> e.findPointerIndex(id).takeIf { it >= 0 }?.let { send(ToolPointer.Kind.UP, e, it) } }
-                drawing = null
-                navigating = null
-            }
-            MotionEvent.ACTION_POINTER_UP -> if (navigating != null && e.pointerCount <= 2) navigating = null
         }
         refresh()
         return true
     }
 
+    /** Whether pointer [i] is a finger, and whether it is a pen (either end). */
+    private fun isFinger(e: MotionEvent, i: Int) = e.getToolType(i) == MotionEvent.TOOL_TYPE_FINGER
+    private fun isPen(e: MotionEvent, i: Int) = e.getToolType(i) == MotionEvent.TOOL_TYPE_STYLUS || e.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER
+
+    /** Note where pointer [i] landed, to tell a tap from a drag. */
+    private fun land(e: MotionEvent, i: Int) {
+        landed[e.getPointerId(i)] = PointF(e.getX(i), e.getY(i))
+    }
+
+    /** Pointer [i] starts a touch: what it does follows the settings for the finger, the pen's [button] and its eraser end. */
+    private fun begin(e: MotionEvent, i: Int, button: Boolean) {
+        val set = state.settings
+        pointer = e.getPointerId(i)
+        lastX = e.getX(i)
+        lastY = e.getY(i)
+        touch = when {
+            e.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER -> if (set.eraserEnd == EraserEnd.ERASER) Touch.ERASE else Touch.IGNORE
+            isPen(e, i) && button -> when (set.penButton) {
+                PenButton.NOTHING -> Touch.DRAW
+                PenButton.ERASER -> Touch.ERASE
+                PenButton.PICKER -> Touch.PICK
+                PenButton.PAN -> Touch.PAN
+            }
+            isFinger(e, i) && set.fingerUse == FingerUse.PAN -> Touch.PAN
+            else -> Touch.DRAW
+        }
+        when (touch) {
+            Touch.ERASE -> {
+                state.borrowEraser()
+                send(ToolPointer.Kind.DOWN, e, i)
+            }
+            // A finger that may be the first of a tap or a pinch waits a moment before it marks the paper.
+            Touch.DRAW -> if (tapping) {
+                held.add(MotionEvent.obtain(e))
+                postDelayed(release, HOLD_MS)
+            } else {
+                send(ToolPointer.Kind.DOWN, e, i)
+            }
+            Touch.PICK -> pick(e.getX(i), e.getY(i))
+            else -> {}
+        }
+    }
+
+    /** Another pointer landed: a pen takes over from fingers, fingers beside a pen are ignored, and two fingers move the view. */
+    private fun pointerLanded(e: MotionEvent, i: Int, button: Boolean) {
+        val current = e.findPointerIndex(pointer)
+        if (touch != Touch.NAVIGATE && touch != Touch.NONE && current >= 0 && isPen(e, current)) return
+        land(e, i)
+        if (!isFinger(e, i)) tapping = false
+        mostFingers = maxOf(mostFingers, e.pointerCount)
+        if (held.isNotEmpty()) dropHeld() else if (current >= 0) end(e, current)
+        if (isPen(e, i)) {
+            begin(e, i, button)
+        } else {
+            touch = Touch.NAVIGATE
+            navigating = fingers(e)
+            turned = state.camera.rotation
+        }
+    }
+
+    /** The pointers moved: the touch goes on. */
+    private fun moved(e: MotionEvent) {
+        if (tapping && (0 until e.pointerCount).any { i -> landed[e.getPointerId(i)]?.let { hypot(e.getX(i) - it.x, e.getY(i) - it.y) > slop } == true }) tapping = false
+        if (touch == Touch.NAVIGATE) {
+            if (e.pointerCount >= 2) navigate(e)
+            return
+        }
+        val i = e.findPointerIndex(pointer).takeIf { it >= 0 } ?: return
+        when (touch) {
+            Touch.DRAW, Touch.ERASE -> if (held.isNotEmpty()) {
+                held.add(MotionEvent.obtain(e))
+                if (!tapping) releaseHeld()
+            } else {
+                sendHistory(e, i)
+            }
+            Touch.PAN -> {
+                state.camera = state.camera.panned(e.getX(i) - lastX, e.getY(i) - lastY)
+                lastX = e.getX(i)
+                lastY = e.getY(i)
+            }
+            Touch.PICK -> pick(e.getX(i), e.getY(i))
+            else -> {}
+        }
+    }
+
+    /** One of several pointers lifted: the touch's own ends it; two fingers left go on moving the view from where they are. */
+    private fun pointerLifted(e: MotionEvent, i: Int) {
+        if (touch == Touch.NAVIGATE) {
+            if (e.pointerCount > 2) navigating = fingers(e, i) else touch = Touch.IGNORE
+        } else if (e.getPointerId(i) == pointer) {
+            end(e, i)
+            touch = Touch.IGNORE
+        }
+    }
+
+    /** The touch ends at pointer [i]: a stroke is finished (and a lent eraser given back), a picked colour is taken. */
+    private fun end(e: MotionEvent, i: Int) {
+        when (touch) {
+            Touch.DRAW -> {
+                releaseHeld()
+                send(ToolPointer.Kind.UP, e, i)
+            }
+            Touch.ERASE -> {
+                send(ToolPointer.Kind.UP, e, i)
+                state.returnEraser()
+            }
+            Touch.PICK -> picking?.let { state.setColor("primary", String.format(Locale.ROOT, "#%06x", it.color and 0xFFFFFF)) }
+            else -> {}
+        }
+        picking = null
+        touch = Touch.NONE
+    }
+
+    /** Draw the touch held back so far: it turned out to be a stroke, not a tap. */
+    private fun releaseHeld() {
+        if (held.isEmpty()) return
+        removeCallbacks(release)
+        tapping = false
+        held.forEachIndexed { n, e ->
+            val i = e.findPointerIndex(pointer)
+            if (i >= 0) if (n == 0) send(ToolPointer.Kind.DOWN, e, i) else sendHistory(e, i)
+            e.recycle()
+        }
+        held.clear()
+    }
+
+    /** Forget the touch held back: it draws nothing. */
+    private fun dropHeld() {
+        removeCallbacks(release)
+        held.forEach { it.recycle() }
+        held.clear()
+    }
+
+    /** The fingers tapped: two undo, three redo, the view as it was before the tap. */
+    private fun tapped() {
+        if (mostFingers != 2 && mostFingers != 3) return
+        state.camera = touchCamera
+        if (mostFingers == 2) state.undo() else state.redo()
+    }
+
+    /** Two fingers move the view: pan, pinch zoom, and twist as the settings have it. */
+    private fun navigate(e: MotionEvent) {
+        val was = navigating ?: return
+        val now = fingers(e)
+        val cam = state.camera
+        val factor = if (was.span > 0f) (now.span / was.span).toDouble() else 1.0
+        val twist = Camera.normalized(now.angle - was.angle)
+        val turn = when (state.settings.twistTurn) {
+            TwistTurn.OFF -> 0.0
+            TwistTurn.ON -> twist
+            TwistTurn.SNAP -> {
+                // The fingers' own turn is kept apart, so the view leaves a straight position when they go on.
+                turned = Camera.normalized(turned + if (cam.flipped) -twist else twist)
+                val straight = Math.round(turned / 90) * 90.0
+                val to = if (abs(turned - straight) <= SNAP_DEGREES) straight else turned
+                Camera.normalized(to - cam.rotation).let { if (cam.flipped) -it else it }
+            }
+        }
+        state.camera = cam.navigated(was.x, was.y, now.x, now.y, factor, turn, width, height)
+        navigating = now
+    }
+
+    /** The artwork's colour under screen point ([x], [y]), shown beside it while the pen is down; none on an empty spot. */
+    private fun pick(x: Float, y: Float) {
+        picking = null
+        val bmp = rendered ?: return
+        val back = Matrix()
+        if (!renderMatrix(renderedCamera ?: return).invert(back)) return
+        val p = floatArrayOf(x, y)
+        back.mapPoints(p)
+        val (px, py) = floor(p[0]).toInt() to floor(p[1]).toInt()
+        if (px !in 0 until bmp.width || py !in 0 until bmp.height) return
+        val c = bmp.getPixel(px, py)
+        if (Color.alpha(c) > 0) picking = Picked(x, y, c or (0xFF shl 24))
+    }
+
+    /** The colour being picked: a disc above the pen. */
+    private fun drawPicked(canvas: Canvas) {
+        val p = picking ?: return
+        val r = PICK_DP * resources.displayMetrics.density
+        val y = if (p.y > 3 * r) p.y - 2 * r else p.y + 2 * r
+        pickPaint.style = Paint.Style.FILL
+        pickPaint.color = p.color
+        canvas.drawCircle(p.x, y, r, pickPaint)
+        pickPaint.style = Paint.Style.STROKE
+        pickPaint.strokeWidth = r / 8
+        pickPaint.color = Color.WHITE
+        canvas.drawCircle(p.x, y, r, pickPaint)
+        pickPaint.color = SURROUND
+        canvas.drawCircle(p.x, y, r + pickPaint.strokeWidth, pickPaint)
+    }
+
+    /** What the touch under way does. */
+    private enum class Touch { NONE, DRAW, ERASE, PICK, PAN, NAVIGATE, IGNORE }
+
+    /** A colour under the pen, and where. */
+    private data class Picked(val x: Float, val y: Float, val color: Int)
+
     /** Two fingers: their centre, the distance between them and the direction from the first to the second (degrees). */
     private data class Fingers(val x: Float, val y: Float, val span: Float, val angle: Double)
 
-    /** The first two fingers' [Fingers]. */
-    private fun centreAndSpan(e: MotionEvent): Fingers {
-        val (x0, y0, x1, y1) = listOf(e.getX(0), e.getY(0), e.getX(1), e.getY(1))
+    /** The first two pointers' [Fingers], leaving out pointer [lifted]. */
+    private fun fingers(e: MotionEvent, lifted: Int = -1): Fingers {
+        val (a, b) = (0 until e.pointerCount).filter { it != lifted }
+        val (x0, y0, x1, y1) = listOf(e.getX(a), e.getY(a), e.getX(b), e.getY(b))
         return Fingers((x0 + x1) / 2, (y0 + y1) / 2, hypot(x1 - x0, y1 - y0), Math.toDegrees(kotlin.math.atan2((y1 - y0).toDouble(), (x1 - x0).toDouble())))
     }
 
@@ -385,10 +634,10 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 
     private fun send(kind: ToolPointer.Kind, e: MotionEvent, i: Int) = sendAt(kind, e.getX(i), e.getY(i), e.getPressure(i), e, i, e.eventTime)
 
-    /** One event for the active tool, in document points, with a stylus's pressure and tilt, taken at [time] (ms of uptime). */
+    /** One event for the active tool, in document points, with a pen's pressure (through the pressure curve) and tilt, taken at [time] (ms of uptime). */
     private fun sendAt(kind: ToolPointer.Kind, sx: Float, sy: Float, pressure: Float, e: MotionEvent, i: Int, time: Long) {
         val (x, y) = state.camera.toDoc(sx, sy, width, height)
-        val stylus = e.getToolType(i) == MotionEvent.TOOL_TYPE_STYLUS
+        val stylus = isPen(e, i)
         var tiltX: Float? = null
         var tiltY: Float? = null
         if (stylus) {
@@ -405,7 +654,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
             state.penReading = reading
             if (kind != ToolPointer.Kind.DRAG || e.historySize == 0) DebugMode.log("pen", reading.line())
         }
-        state.pointer(ToolPointer(kind, x, y, if (stylus) pressure.coerceIn(0f, 1f) else 1f, tiltX, tiltY, time = time))
+        state.pointer(ToolPointer(kind, x, y, if (stylus) state.settings.pressureCurve.apply(pressure) else 1f, tiltX, tiltY, time = time))
     }
 
     /** Debug mode: a hovering pen's readings, logged and shown without drawing. */
@@ -420,6 +669,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        dropHeld()
         worker.shutdown()
     }
 
@@ -427,7 +677,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
     private data class Quad(val w: Int, val h: Int, val camera: Camera, val revision: Int)
 
     companion object {
-        /** The workspace round the artwork (`--bg`). */
+        /** The app's deep background (`--bg`). */
         val SURROUND = Color.parseColor("#0C131B")
 
         /** The export grid's dots, and the closest they are drawn in screen pixels. */
@@ -440,6 +690,20 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         /** Copies pixels as they are. */
         private val REPLACE = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) }
 
+        /** A tap's longest time, and how long a first finger is held back while it may be one (ms). */
+        private const val TAP_MS = 300L
+        private const val HOLD_MS = 100L
+
+        /** How near a straight position (0°, 90°, 180°, 270°) a twist catches, in degrees. */
+        private const val SNAP_DEGREES = 7.0
+
+        /** The picked colour's disc radius, in dp. */
+        private const val PICK_DP = 28f
+
+        /** The pen's buttons, and the S Pen's own actions while its button is held (down, up, move, cancel). */
+        private const val PEN_BUTTONS = MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY
+        private val SPEN_ACTIONS = mapOf(211 to MotionEvent.ACTION_DOWN, 212 to MotionEvent.ACTION_UP, 213 to MotionEvent.ACTION_MOVE, 214 to MotionEvent.ACTION_CANCEL)
+
         /** A live stroke tile's side, in splotch pixels. */
         private const val TILE = 256
     }
@@ -451,8 +715,10 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 // - worker, main: the render thread and the main thread's handler.
 // - liveTiles, liveFor: the Brush's live stroke tiles and its stroke. LiveTiles: a splotch as 256-pixel tiles with a one-pixel apron; paint(part, x, y), draw(canvas, dst, paint). livePath: a path tool's stroke in progress.
 // - heldTiles, heldPlace, heldPath, heldUntil: a finished stroke drawn until a render of revision heldUntil arrives. pathPaint: a live path's paint.
-// - drawing, navigating: what the current touch does.
-// - follow(revision, camera): refresh when the editor moved on.
+// - touch, pointer, lastX, lastY, navigating, turned: what the current touch does (Touch), its pointer, two fingers' last pose and their own turn.
+// - tapping, landed, mostFingers, touchCamera, held, release, slop: telling a tap from a stroke. quality: rendered pixels per screen pixel.
+// - picking, pickPaint, Picked: the colour being picked. renderMatrix(rc): the render's pixels → the screen.
+// - follow(revision, camera, grey): refresh when the editor moved on. greyPaint: the greyscale view's paint.
 // - refresh(): render again if needed and redraw.
 // - render(): render the document on the worker thread.
 // - onDraw: time for the tools (wet ink), the render moved to the camera, the live stroke, the Crop box, Export slices, overlays; every frame while wet ink moves.
@@ -461,8 +727,13 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 // - followLivePath(): the active tool's stroke in progress; hold one that just ended. drawPath(canvas, path, cam): a live path in the primary colour. drawHeld(canvas, cam): a held stroke until its render arrives.
 // - drawSlices(canvas, cam, tool): the Export tool's slices and boxes, over its grid.
 // - drawGrid(canvas, cam, spacing): the export grid's dots. GRID_DOT, MIN_DOT_GAP: their paint and closest gap, 10 px.
-// - onTouchEvent: draw with one finger or a stylus; navigate with two fingers.
+// - onTouchEvent: a touch by the settings: draw, erase, pick a colour or pan with one pointer; navigate with two fingers; tap to undo or redo.
+// - isFinger(e, i), isPen(e, i), land(e, i): a pointer's kind and where it landed.
+// - begin(e, i, button), pointerLanded(e, i, button), moved(e), pointerLifted(e, i), end(e, i): a touch from start to end.
+// - releaseHeld(), dropHeld(): draw or forget a finger held back. tapped(): undo or redo. navigate(e): two fingers move the view.
+// - pick(x, y), drawPicked(canvas): the colour under the pen, and its disc.
 // - onHoverEvent(e): debug mode's hovering pen readings.
-// - Fingers: two fingers' centre, span and angle. centreAndSpan(e), sendHistory(e, i), send(kind, e, i), sendAt(...): touch to tool events.
+// - Fingers, fingers(e, lifted): two fingers' centre, span and angle. sendHistory(e, i), send(kind, e, i), sendAt(...): touch to tool events.
 // - Quad: a render's size, camera and revision.
-// - SURROUND: the workspace colour. ERASER_TRAIL: an eraser's live stroke. REPLACE: a copy-as-is paint. TILE: live tile side, 256 px.
+// - TAP_MS, HOLD_MS: a tap's longest time, 300 ms; a first finger held back, 100 ms. SNAP_DEGREES: 7. PICK_DP: 28. PEN_BUTTONS, SPEN_ACTIONS: the pen's buttons and the S Pen's own actions.
+// - SURROUND: the app's deep background colour. ERASER_TRAIL: an eraser's live stroke. REPLACE: a copy-as-is paint. TILE: live tile side, 256 px.

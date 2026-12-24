@@ -1,5 +1,6 @@
 package com.extemporecreare.app.ui.theme
 
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.graphics.Color
 
 /** The colour tokens of `uistandards.md` §3.1. */
@@ -45,5 +46,12 @@ object EtcColors {
     val Teal = Color(0xFF83C5BB)
 }
 
+/** The tokens as a Material colour scheme, for windows whose fields, menus and buttons are Material's own. */
+val EtcScheme = darkColorScheme(
+    primary = EtcColors.Gold, onPrimary = EtcColors.Bg, surface = EtcColors.Shell, onSurface = EtcColors.Text, onSurfaceVariant = EtcColors.Muted,
+    surfaceContainer = EtcColors.Panel2, surfaceContainerHigh = EtcColors.Shell, outline = EtcColors.Line, outlineVariant = EtcColors.LineSoft,
+)
+
 // GLOSSARY
+// - EtcScheme: the tokens as a Material colour scheme.
 // - EtcColors: the §3.1 colour tokens: Bg, Shell, Panel, Panel2, Line, LineSoft, Text, Muted, Soft, Gold, Gold2, Teal.

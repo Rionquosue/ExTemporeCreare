@@ -427,6 +427,25 @@ pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBrid
     jtext(&mut env, &out)
 }
 
+/// `EngineBridge.nativeDocuments(handle)`: the open documents → JSON answer.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBridge_nativeDocuments(mut env: JNIEnv, _class: JClass, handle: jlong) -> jstring {
+    let out = documents::documents(handle);
+    jtext(&mut env, &out)
+}
+
+/// `EngineBridge.nativeSetHistoryBudget(handle, bytes)`: the undo memory limit → JSON answer.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBridge_nativeSetHistoryBudget(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    bytes: jlong,
+) -> jstring {
+    let out = documents::set_history_budget(handle, bytes);
+    jtext(&mut env, &out)
+}
+
 // GLOSSARY
 // - `text`: a Java string as Rust text.
 // - `jtext`: Rust text as a Java string.
@@ -443,6 +462,8 @@ pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBrid
 // - `..._nativeRender`: render a region of the active document into a direct byte buffer.
 // - `..._nativePaintBegin`, `..._nativePaintAdd`, `..._nativePaintStep`, `..._nativePaintEnd`, `..._nativePaintCancel`: `paint::begin`, `add`, `step`, `end`, `cancel` → JSON answer.
 // - `..._nativeNewDocument`, `..._nativeView`, `..._nativeSetView`: `documents::new_document`, `view`, `set_view` → JSON answer.
+// - `..._nativeDocuments`: `documents::documents` → JSON answer.
+// - `..._nativeSetHistoryBudget`: `documents::set_history_budget` → JSON answer.
 // - `..._nativeLayers`: `panels::layers` → JSON answer.
 // - `..._nativeThumbnail`: `panels::thumbnail` into a direct byte buffer.
 // - `..._nativePaintDefaults`, `..._nativeSetPaintDefaults`: `colors::paint_defaults`, `set_paint_defaults` → JSON answer.

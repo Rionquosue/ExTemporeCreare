@@ -327,6 +327,17 @@ impl crate::Session {
         self.histories_seen = Some(self.histories_now());
     }
 
+    /// Let the undo and redo steps of the open documents, and of those opened later, keep at most
+    /// about `bytes` of memory together, more than [`default_history_budget`] too. The steps over it
+    /// go now ([`Session::trim_histories`]).
+    pub fn set_history_budget(&mut self, bytes: usize) {
+        self.history_budget = bytes;
+        for d in &mut self.docs {
+            d.history.byte_budget = bytes;
+        }
+        self.trim_histories();
+    }
+
     fn histories_now(&self) -> HistoriesSeen {
         let doc = |d: &crate::DocState| {
             let h = &d.history;

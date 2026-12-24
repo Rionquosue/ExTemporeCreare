@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Document Setup",
         [],
         None,
-        "{units?: \"Points\"|\"Inches\"|\"Millimeters\"|…, bleed?: pt (all sides)|[top, bottom, left, right]|{top?, bottom?, left?, right?} (0–72 pt), outlineImages?: bool (show images in Outline mode), highlightSubstitutedGlyphs?: bool (Highlight Substituted Fonts is a preference: prefs.set highlightSubstitutedFonts; a highlightSubstitutedFonts key is ignored and the reply carries a warning),gridSize?: \"small\"|\"medium\"|\"large\", gridColors?: \"Light\"|\"Medium\"|\"Dark\"|\"Red\"|\"Orange\"|\"Green\"|\"Blue\"|\"Purple\"|[colour, colour] (transparency grid; the first is also the paper colour; #rrggbbaa and #rgba are refused), simulatePaper?: bool, flattenerPreset?: \"High Resolution\"|\"Medium Resolution\"|\"Low Resolution\"|a saved preset (flattener.presets.list), discardWhiteOverprint?: bool, language?: \"English: USA\"|\"German\"|\"French\"|… (also picks its quotes), quotes?: {double?: \"“”\", single?: \"‘’\"} (beside a language: only if they differ from the current ones), typographersQuotes?: bool (typed straight quotes become the document's quotes), superscript?: {size?: %, position?: %}, subscript?: {size?: %, position?: %}, smallCapsSize?: %, exportText?: \"editable\"|\"appearance\" (SVG text as text or as outlines), paper?: blank|soft|xuan|gold|yunlong|cotton|fine|felt (a built-in paper type; drops customPaper unless that is given too), customPaper?: null|{name, absorbency?, spread?, feathering?, fixing?, granulation?, drying?: % (missing ones as the paper's own)} (a paper type of the user's own on `paper`'s sheet), backgroundContents?: \"transparent\"|\"white\" (white: raster exports are white behind the art), alignNewObjectsToPixelGrid?: bool (Align New Objects to Pixel Grid: paths and compound paths drawn from then on are pixel-aligned, as object.setPixelAligned; art already in the document, pasted, duplicated or placed keeps its own setting), …the keys of its own reply (it can be passed back; the values it only reports are ignored)} change the document setup in one undo step; no params → the current setup",
+        "{units?: \"Points\"|\"Inches\"|\"Millimeters\"|…, bleed?: pt (all sides)|[top, bottom, left, right]|{top?, bottom?, left?, right?} (0–72 pt), outlineImages?: bool (show images in Outline mode), highlightSubstitutedGlyphs?: bool (Highlight Substituted Fonts is a preference: prefs.set highlightSubstitutedFonts; a highlightSubstitutedFonts key is ignored and the reply carries a warning),gridSize?: \"small\"|\"medium\"|\"large\", gridColors?: \"Light\"|\"Medium\"|\"Dark\"|\"Red\"|\"Orange\"|\"Green\"|\"Blue\"|\"Purple\"|[colour, colour] (transparency grid; the first is also the paper colour; #rrggbbaa and #rgba are refused), simulatePaper?: bool, flattenerPreset?: \"High Resolution\"|\"Medium Resolution\"|\"Low Resolution\"|a saved preset (flattener.presets.list), discardWhiteOverprint?: bool, language?: \"English: USA\"|\"German\"|\"French\"|… (also picks its quotes), quotes?: {double?: \"“”\", single?: \"‘’\"} (beside a language: only if they differ from the current ones), typographersQuotes?: bool (typed straight quotes become the document's quotes), superscript?: {size?: %, position?: %}, subscript?: {size?: %, position?: %}, smallCapsSize?: %, exportText?: \"editable\"|\"appearance\" (SVG text as text or as outlines), paper?: blank|soft|xuan|gold|yunlong|cotton|fine|felt (a built-in paper type; drops customPaper unless that is given too), customPaper?: null|{name, absorbency?, spread?, feathering?, fixing?, granulation?, drying?: % (missing ones as the paper's own)} (a paper type of the user's own on `paper`'s sheet), paperColor?: null|colour (the paper dyed this colour, or a page of this colour without a paper; null: the paper's own, or a transparent page), backgroundContents?: \"transparent\"|\"white\" (white: raster exports are white behind the art), alignNewObjectsToPixelGrid?: bool (Align New Objects to Pixel Grid: paths and compound paths drawn from then on are pixel-aligned, as object.setPixelAligned; art already in the document, pasted, duplicated or placed keeps its own setting), …the keys of its own reply (it can be passed back; the values it only reports are ignored)} change the document setup in one undo step; no params → the current setup",
         has_doc,
         setup
     ), cmd!(
@@ -29,6 +29,18 @@ pub fn specs() -> Vec<CommandSpec> {
         "{} how each built-in paper type takes ink, for a customPaper to start from → {soft: {absorbency, spread, feathering, fixing, granulation, drying: %}, …}",
         always,
         |_, _| Ok(PaperStock::ALL.iter().map(|s| Ok((serde_json::from_value(json!(s))?, serde_json::to_value(s.ink())?))).collect::<serde_json::Result<Map<String, Value>>>().map_err(|e| bad("document.paperTypes", e.to_string()))?.into())
+    ), cmd!(
+        query "document.paperColor",
+        "Paper Color",
+        [],
+        None,
+        "{paper: soft|xuan|gold|yunlong|cotton|fine|felt} the paper type's own colour → \"#rrggbb\"",
+        always,
+        |_, p| {
+            let stock: PaperStock = serde_json::from_value(p["paper"].clone()).map_err(|_| bad("document.paperColor", "unknown paper"))?;
+            let [r, g, b] = stock.colour();
+            Ok(json!(format!("#{r:02x}{g:02x}{b:02x}")))
+        }
     )]
 }
 
@@ -57,6 +69,7 @@ pub(crate) fn setup_json(d: &Document) -> Value {
         "backgroundContents": s.background.id(),
         "paper": s.paper.map_or(json!("blank"), |stock| json!(stock)),
         "customPaper": s.custom_paper,
+        "paperColor": s.paper_color.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}")),
         "alignNewObjectsToPixelGrid": s.align_new_objects_to_pixel_grid,
     })
 }
@@ -160,6 +173,10 @@ fn apply(s: &mut DocSetup, units: &mut vectorcraft_doc::Unit, k: &str, v: &Value
         "exportText" => s.export_text = v.as_str().and_then(ExportText::parse).ok_or_else(|| bad(C, "exportText must be editable or appearance"))?,
         "paper" => s.paper = if v == "blank" { None } else {
             Some(serde_json::from_value(v.clone()).map_err(|_| bad(C, "unknown paper"))?)
+        },
+        "paperColor" => s.paper_color = if v.is_null() { None } else {
+            let [r, g, b, _] = color_value(v).ok_or_else(|| bad(C, "paperColor must be a colour or null"))?.to_rgba8(1.0);
+            Some([r, g, b])
         },
         "backgroundContents" => s.background = background_param(v, C)?,
         "alignNewObjectsToPixelGrid" => s.align_new_objects_to_pixel_grid = flag(k, v)?,

@@ -13,7 +13,7 @@ import androidx.compose.runtime.setValue
  */
 class PanelLayout(context: Context) {
 
-    /** Where a panel is: docked at [dock] (`topStart`, `topEnd`, `bottomEnd`) or, with dock `float`, at [x], [y] (pixels in the workspace). */
+    /** Where a panel is: docked at [dock] ([DOCKS]) or, with dock `float`, at [x], [y] (pixels in the workspace; with `floatEnd`, [x] is from the right edge). */
     data class Place(val dock: String, val x: Float = 0f, val y: Float = 0f)
 
     /** Each panel's place, by its key ([TEXTURES], [LAYERS], [BOARD]). */
@@ -29,7 +29,23 @@ class PanelLayout(context: Context) {
     var boardOpen by mutableStateOf(prefs.getBoolean("boardOpen", false))
         private set
 
-    /** How far the dial has been moved from its corner by its grip, in dp. */
+    /**
+     * The left-handed layout: the dial in the lower right corner and the panels on the other side,
+     * each where it would be in a mirror. A choice of its own, which [reset] keeps.
+     */
+    var leftHanded by mutableStateOf(prefs.getBoolean("leftHanded", false))
+        private set
+
+    /** Lay the workspace out for the left hand ([on]) or the right: everything moves to its mirrored place. */
+    fun chooseHand(on: Boolean) {
+        if (on == leftHanded) return
+        leftHanded = on
+        for ((key, p) in places.toMap()) places[key] = p.copy(dock = MIRRORED[p.dock] ?: p.dock)
+        toolbarDock = toolbarDock?.let { MIRRORED[it] ?: it }
+        keep()
+    }
+
+    /** How far the dial has been moved from its corner by its grip, in dp (across: away from its own side). */
     var dialX by mutableStateOf(prefs.getFloat("dialX", 0f))
         private set
     var dialY by mutableStateOf(prefs.getFloat("dialY", 0f))
@@ -77,9 +93,12 @@ class PanelLayout(context: Context) {
 
     init {
         for ((key, dock) in DEFAULT_DOCKS) {
-            places[key] = Place(prefs.getString("$key.dock", dock) ?: dock, prefs.getFloat("$key.x", 0f), prefs.getFloat("$key.y", 0f))
+            places[key] = Place(prefs.getString("$key.dock", null) ?: homeOf(dock), prefs.getFloat("$key.x", 0f), prefs.getFloat("$key.y", 0f))
         }
     }
+
+    /** Default dock [dock] for the hand chosen. */
+    private fun homeOf(dock: String): String = if (leftHanded) MIRRORED[dock] ?: dock else dock
 
     /** Put panel [key] at [place]. */
     fun place(key: String, place: Place) {
@@ -96,9 +115,9 @@ class PanelLayout(context: Context) {
         focus = !focus
     }
 
-    /** The default layout. */
+    /** The default layout, for the hand chosen. */
     fun reset() {
-        for ((key, dock) in DEFAULT_DOCKS) places[key] = Place(dock)
+        for ((key, dock) in DEFAULT_DOCKS) places[key] = Place(homeOf(dock))
         dialX = 0f
         dialY = 0f
         toolbarDock = null
@@ -111,7 +130,7 @@ class PanelLayout(context: Context) {
 
     private fun keep() {
         val e = prefs.edit().putBoolean("layersOpen", layersOpen).putBoolean("texturesOpen", texturesOpen).putBoolean("boardOpen", boardOpen)
-            .putFloat("dialX", dialX).putFloat("dialY", dialY).putString("toolbarDock", toolbarDock)
+            .putBoolean("leftHanded", leftHanded).putFloat("dialX", dialX).putFloat("dialY", dialY).putString("toolbarDock", toolbarDock)
         for ((key, p) in places) e.putString("$key.dock", p.dock).putFloat("$key.x", p.x).putFloat("$key.y", p.y)
         e.apply()
     }
@@ -132,6 +151,12 @@ class PanelLayout(context: Context) {
         /** The edges the dial docks to as a toolbar. */
         val EDGES = listOf("left", "right", "top", "bottom")
 
+        /** The places a panel docks at (the one in the dial's corner is not offered). */
+        val DOCKS = listOf("topStart", "topEnd", "bottomStart", "bottomEnd")
+
+        /** Each place, and the one a mirror shows it at. */
+        val MIRRORED = listOf("topStart" to "topEnd", "bottomStart" to "bottomEnd", "float" to "floatEnd", "left" to "right").flatMap { (a, b) -> listOf(a to b, b to a) }.toMap()
+
         /** Where each panel docks by default (`uistandards.md` §4). */
         val DEFAULT_DOCKS = mapOf(TEXTURES to "topStart", LAYERS to "topEnd", BOARD to "bottomEnd")
     }
@@ -144,6 +169,7 @@ class PanelLayout(context: Context) {
 // - toggleLayers(), toggleTextures(), toggleBoard(), toggleFocus(): change them.
 // - dialX, dialY, moveDial(dx, dy, maxX, maxY), placeDial(x, y, maxX, maxY), moveDialFreely(dx, dy, w, h): the dial's offset from its corner, moved by its grip.
 // - toolbarDock, dockToolbar(edge), toolbarPreview, EDGES: the dial docked to an edge as a toolbar, and the edge a grip drag would dock it to.
+// - leftHanded, chooseHand(on), homeOf(dock): the left-handed layout, everything mirrored. DOCKS, MIRRORED: the docks, and each place's mirror.
 // - reset(): the default layout. keep(): save it.
 // - GRIP_X_DP, GRIP_FROM_BOTTOM_DP: where the rotary dial's grip sits before it is moved.
 // - FILE: "panel-layout". TEXTURES, LAYERS, BOARD: the panels' keys. DEFAULT_DOCKS: their default docks.

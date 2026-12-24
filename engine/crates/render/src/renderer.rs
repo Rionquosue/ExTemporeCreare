@@ -279,16 +279,24 @@ impl Renderer {
         // `reset` keeps the threshold of the previous render: set it every time.
         ctx.set_aliasing_threshold(opts.anti_alias.threshold());
         self.raster = raster_settings(opts);
-        if let Some(stock) = f.doc.setup.paper.filter(|_| !opts.outline && opts.mask_view.is_none()) {
+        let page = (f.doc.setup.paper, f.doc.setup.paper_color);
+        if page != (None, None) && !opts.outline && opts.mask_view.is_none() {
             let rects: Vec<Rect> = if f.doc.artboards.is_empty() {
                 vec![f.visible]
             } else {
                 f.doc.artboards.iter().map(|ab| ab.rect.intersect(f.visible)).filter(|r| r.area() > 0.0).collect()
             };
-            if let Some(all) = rects.iter().copied().reduce(|a, b| a.union(b)) {
+            if let (None, Some([r, g, b])) = page {
+                // No paper: the page's colour alone.
+                let [r, g, b, a] = f.ink.fixed8([r, g, b, 255]);
+                ctx.set_transform(f.view);
+                ctx.set_paint(peniko::Color::from_rgba8(r, g, b, a));
+                for r in &rects { ctx.fill_rect(r); }
+            }
+            if let (Some(stock), Some(all)) = (page.0, rects.iter().copied().reduce(|a, b| a.union(b))) {
                 let zoom = f.view.determinant().abs().sqrt();
                 let cut = Cut::new([all.x0, all.y0, all.x1, all.y1], zoom);
-                let (cut, picture) = paper_picture(stock, f.doc.setup.paper_seed, cut, f.ink);
+                let (cut, picture) = paper_picture((stock, f.doc.setup.paper_seed, page.1), cut, f.ink);
                 ctx.set_transform(f.view);
                 ctx.set_paint_transform(Affine::translate(cut.origin()) * Affine::scale(cut.step()));
                 ctx.set_paint(vello_cpu::Image {
@@ -562,17 +570,24 @@ pub(crate) fn over_background(pixels: &mut [u8], [r, g, b, a]: [u8; 4]) {
     }
 }
 
+/// A document's paper: its stock, seed and colour (`None`: the stock's own).
+type Paper = (PaperStock, u64, Option<[u8; 3]>);
+
 /// Part `cut` of the document's paper in `ink`'s colours, or a kept larger part, with its place.
-fn paper_picture(stock: PaperStock, seed: u64, cut: Cut, ink: Ink) -> (Cut, Arc<Pixmap>) {
+fn paper_picture(paper: Paper, cut: Cut, ink: Ink) -> (Cut, Arc<Pixmap>) {
     /// The last pictures on screen: a view of each open document, and the ones before a pan.
-    static KEPT: std::sync::Mutex<Vec<(PaperStock, u64, Cut, Arc<Pixmap>)>> = std::sync::Mutex::new(Vec::new());
+    static KEPT: std::sync::Mutex<Vec<(Paper, Cut, Arc<Pixmap>)>> = std::sync::Mutex::new(Vec::new());
     let screen = matches!(ink, Ink::Display);
     let lock = || KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    if screen && let Some((_, _, c, p)) = lock().iter().find(|(s, k, c, _)| *s == stock && *k == seed && c.holds(&cut)) {
+    if screen && let Some((_, c, p)) = lock().iter().find(|(kept, c, _)| *kept == paper && c.holds(&cut)) {
         return (*c, p.clone());
     }
-    let pixels = stock
-        .picture(seed, &cut)
+    let (stock, seed, colour) = paper;
+    let mut sheet = stock.picture(seed, &cut);
+    if let Some(colour) = colour {
+        stock.dye(&mut sheet, colour);
+    }
+    let pixels = sheet
         .into_iter()
         .map(|[r, g, b]| {
             let [r, g, b, a] = ink.fixed8([r, g, b, 255]);
@@ -585,7 +600,7 @@ fn paper_picture(stock: PaperStock, seed: u64, cut: Cut, ink: Ink) -> (Cut, Arc<
         if kept.len() >= 4 {
             kept.remove(0);
         }
-        kept.push((stock, seed, cut, picture.clone()));
+        kept.push((paper, cut, picture.clone()));
         drop(kept);
         std::thread::spawn(move || stock.surround(seed, &cut));
     }

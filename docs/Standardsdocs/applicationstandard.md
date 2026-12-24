@@ -41,13 +41,14 @@ flowchart TD
 - **Cold launch:** MUST show splash immediately; no extra intro, tutorial or loading animation unless loading is necessary.
 - **Tab out / minimize / sleep / suspend:** MUST preserve the current editor, document, selected tool, panel positions, viewport and unsaved changes. On foreground, restore straight to the workspace, **not** the splash.
 - **OS-terminated background session:** SHOULD restore from the newest valid recovery checkpoint without overwriting the last committed document. Recovery failures MUST be surfaced instead of silently starting an empty canvas.
-- **Explicit document close / return Home:** return to splash; do not mistake an intentional close for a resumable session.
+- **Explicit document close / return Home:** return to splash; do not mistake an intentional close for a resumable session. After Home the document stays open, and the splash offers **Back to document**.
+- **Replacing unsaved work:** when New Document, Open or a recent file would replace a document with unsaved changes, MUST ask first: **Save**, **Discard** or **Cancel**. Remove a document's recovery copy once it is saved or discarded.
 - Save recovery checkpoints on visibility change, app background/suspend, pagehide/close, and periodic idle checkpoints. A background handler SHOULD commit a compact snapshot immediately; OS termination may interrupt long writes, so the prior valid snapshot MUST remain intact.
 - Document changes MUST NOT be discarded simply because the user switches apps. The separate `.etcr` reference-board camera and images follow the existing reference persistence contract.
 
 ### 2.2 Splash composition
 
-**Exact primary actions:** `New Document` | `Open`.
+**Exact primary actions:** `New Document` | `Open`, with `Back to document` while one is open.
 
 - Show **up to ten actual recent saved projects** in a **2 × 5 tile grid on tablet landscape** (five columns, two rows), ordered by most recently saved/used, newest first.
 - Each tile SHOULD display an artwork thumbnail, filename/title and a compact last-modified indicator. A missing file shows its original thumbnail with **Locate / Remove from recents**; never silently delete its record.
@@ -64,17 +65,18 @@ Show after `New Document`, not on every cold launch.
 | Field | Alpha behavior |
 | --- | --- |
 | Document name | Editable, defaults to `Untitled` |
-| Canvas mode | **Finite** or **Infinite** |
-| Width / Height | For finite canvas, positive numbers with selectable `px`, `in`, `cm`, `mm` units; show equivalent pixel dimensions |
-| Resolution | PPI/DPI, positive number; used to convert physical units and calculate export pixels |
-| Presets | E.g. custom, 1920×1080, 2048×2048, A4, US Letter; presets populate editable controls |
-| Orientation | Portrait/landscape swap for finite presets |
-| Colour mode/profile | From `filestandard.md`: sRGB default, other supported ICC-backed RGB/greyscale/CMYK working profiles |
-| Bit depth | Available sample depth consistent with selected profile and supported renderer |
-| Background | Transparent or selectable solid colour |
+| Document type | Two tabs under the name: **Normal** (finite canvas) or **Infinite** |
+| Width / Height | Normal only: positive numbers with a `px`, `in`, `cm`, `mm` dropdown on the fields; show equivalent pixel dimensions |
+| Resolution | PPI/DPI, positive number, default 300; used to convert physical units and calculate export pixels |
+| Presets | Normal only: custom, 1920×1080, 2560×1600, 2048×2048, A4, US Letter; presets populate editable controls |
+| Orientation | Normal only: width/height swap |
+| Colour space | Dropdown of the supported RGB and CMYK working profiles (`filestandard.md`); sRGB default |
+| Background | **Paper** (type; Blank uses no paper engine) and **Colour** (recolours the paper; with Blank a flat colour, or transparent when none is chosen) |
 | Create | Validate values, create document, enter workspace |
 
-- **Finite canvas:** artboard has explicit document pixel width and height; outside area is workspace.
+The Infinite tab shows only resolution, colour space and background.
+
+- **Normal (finite canvas):** artboard has explicit document pixel width and height; outside area is workspace.
 - **Infinite canvas:** no outer document bounds; pan and zoom freely in signed 2D document coordinates. Canvas size fields are not required, and cannot impose a hidden clipping box. The app may use a tiled/virtualised renderer for raster content; exported raster dimensions are still finite.
 - Infinite mode MUST be non-destructive: a finite export slice is a view onto the unbounded document, not a crop of source layer contents.
 - Alpha implementations MAY restrict maximum finite document dimensions according to device capabilities, provided the limit is shown and the input is validated.
@@ -84,7 +86,7 @@ Show after `New Document`, not on every cold launch.
 - Add **Export** as a normal rotary slot. Selection is **rotation only**; it is not selected by tapping an inactive slot.
 - When the Export slot reaches the fixed **45° active sight**, the existing **Layers** panel is replaced **in the same footprint** by **Export Settings**. Do not leave both panels visible.
 - Rotating away restores the layer panel and its exact prior selection, expanded folders, and scroll state. The export panel's scroll/selection state likewise persists on return.
-- The persistent top-bar **Export** button remains available and opens/executes the export flow. It is not a replacement for the radial tool.
+- **Export…** in the main menu's File category opens/executes the export flow. It is not a replacement for the radial tool.
 - While Export is active, dragging on the canvas creates an export rectangle instead of painting. Drawing and layer selection remain unchanged; turning to another tool hides or de-emphasizes slice editing handles, but does **not** delete the slices.
 
 ### 4.1 Export Settings panel
@@ -158,7 +160,8 @@ Application/session-level state stores: open tabs, active document ID, workspace
 
 - [ ] Fresh launch shows `New Document`, `Open`, a 2×5 maximum ten-project recent grid, and `Settings`.
 - [ ] Background app then foreground it: editor restores directly with document, tool, canvas camera and floating panels preserved.
-- [ ] Create finite document with `mm` + PPI; verify equivalent px dimensions and saved profile.
+- [ ] Create a Normal document with `mm` + PPI; verify equivalent px dimensions and saved profile.
+- [ ] Replace a document with unsaved changes; Save, Discard and Cancel each do what they say.
 - [ ] Create infinite document; pan to negative coordinates, draw, save/reopen and preserve content and camera.
 - [ ] Rotate Export into the 45° active position; Layers panel swaps to Export Settings in place; rotate away and back without losing state.
 - [ ] Draw a rectangle; ratio editor opens automatically. Edit either side of ratio, switch units, move by centre handle and resize.

@@ -328,6 +328,10 @@ pub struct DocSetup {
     /// The paper type the user made, on [`DocSetup::paper`]'s sheet; `None` for a built-in one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_paper: Option<crate::paper::CustomPaper>,
+    /// The colour of the page: its paper dyed this colour, or this flat colour without a paper.
+    /// `None`: the paper's own colour, or a transparent page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_color: Option<[u8; 3]>,
     /// Seed of the paper sheet, so the file always opens with the same
     /// texture. New documents draw one; files from before it use 0.
     #[serde(default)]
@@ -368,6 +372,7 @@ impl Default for DocSetup {
             background: Background::Transparent,
             paper: None,
             custom_paper: None,
+            paper_color: None,
             paper_seed: 0,
             system_layout: false,
             align_new_objects_to_pixel_grid: false,

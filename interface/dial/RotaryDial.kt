@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -47,7 +48,8 @@ import kotlin.math.sin
  * The dial is drawn [diameter] across: a frosted outer ring with a dashed track, the tools on it
  * (the active one larger, gold, with a glow) and an inner disc ([INNER] of the radius) that the
  * caller fills with the size slider, readout and colour control. Its placement (cropped by the
- * workspace's edges) is the caller's.
+ * workspace's edges) is the caller's. [mirrored] turns it left to right for the left hand: the sight
+ * is in the upper-left quadrant and the ring turns the other way.
  */
 @Composable
 fun RotaryDial(
@@ -57,6 +59,7 @@ fun RotaryDial(
     onActiveTap: () -> Unit,
     modifier: Modifier = Modifier,
     diameter: Dp = DIAL_DIAMETER,
+    mirrored: Boolean = false,
 ) {
     val step = 360f / names.size
     // The ring's turn, in degrees: tool i sits at the sight when turn = i × step.
@@ -73,12 +76,12 @@ fun RotaryDial(
             .shadow(18.dp, CircleShape, ambientColor = EtcColors.Bg, spotColor = EtcColors.Bg)
             .background(EtcColors.Panel, CircleShape)
             .border(1.dp, EtcColors.Line, CircleShape)
-            .pointerInput(names.size) {
+            .pointerInput(names.size, mirrored) {
                 var last = 0f
                 var turning = false
                 detectDragGestures(
                     onDragStart = { p ->
-                        last = angleOf(p, radiusPx)
+                        last = angleOf(p, radiusPx, mirrored)
                         // The inner disc holds the size slider, readout and colours: only the ring turns.
                         turning = (p - Offset(radiusPx, radiusPx)).getDistance() > radiusPx * INNER
                     },
@@ -91,7 +94,7 @@ fun RotaryDial(
                     },
                 ) { change, _ ->
                     if (!turning) return@detectDragGestures
-                    val now = angleOf(change.position, radiusPx)
+                    val now = angleOf(change.position, radiusPx, mirrored)
                     var delta = now - last
                     if (delta > 180f) delta -= 360f
                     if (delta < -180f) delta += 360f
@@ -100,10 +103,10 @@ fun RotaryDial(
                     scope.launch { turn.snapTo(turn.value + delta) }
                 }
             }
-            .pointerInput(active, names.size) {
+            .pointerInput(active, names.size, mirrored) {
                 detectTapGestures { p ->
-                    val (sx, sy) = slot(active, turn.value, step, ringPx, radiusPx)
-                    val (cx, cy) = polar(SIGHT - CHIP_ANGLE, chipPx, radiusPx)
+                    val (sx, sy) = slot(active, turn.value, step, ringPx, radiusPx, mirrored)
+                    val (cx, cy) = polar(SIGHT - CHIP_ANGLE, chipPx, radiusPx, mirrored)
                     if ((p - Offset(sx, sy)).getDistance() < ACTIVE_SIZE.toPx() / 2 || (p - Offset(cx, cy)).getDistance() < 22.dp.toPx()) onActiveTap()
                 }
             },
@@ -114,11 +117,11 @@ fun RotaryDial(
             drawCircle(EtcColors.Shell.copy(alpha = 0.72f), radius = radiusPx * INNER)
             drawCircle(EtcColors.Line, radius = radiusPx * INNER, style = Stroke(1.dp.toPx()))
             // The active sight's glow.
-            val (sx, sy) = polar(SIGHT, ringPx, radiusPx)
+            val (sx, sy) = polar(SIGHT, ringPx, radiusPx, mirrored)
             drawCircle(Brush.radialGradient(listOf(EtcColors.Gold.copy(alpha = 0.45f), EtcColors.Gold.copy(alpha = 0f)), Offset(sx, sy), ACTIVE_SIZE.toPx()), radius = ACTIVE_SIZE.toPx(), center = Offset(sx, sy))
         }
         names.forEachIndexed { i, name ->
-            val (x, y) = slot(i, turn.value, step, ringPx, radiusPx)
+            val (x, y) = slot(i, turn.value, step, ringPx, radiusPx, mirrored)
             val inSight = i == (turn.value / step).roundToInt().mod(names.size)
             val size = if (inSight) ACTIVE_SIZE else SLOT_SIZE
             Box(
@@ -137,7 +140,7 @@ fun RotaryDial(
             }
         }
         // The settings chevron beside the sight (`uistandards.md` §6.2: the settings trigger).
-        val (cx, cy) = polar(SIGHT - CHIP_ANGLE, chipPx, radiusPx)
+        val (cx, cy) = polar(SIGHT - CHIP_ANGLE, chipPx, radiusPx, mirrored)
         Box(
             Modifier
                 .layout { m, c ->
@@ -149,7 +152,7 @@ fun RotaryDial(
                 .border(1.dp, EtcColors.Line, CircleShape)
                 .semantics { contentDescription = "Tool settings" },
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = EtcColors.Text, modifier = Modifier.size(20.dp)) }
+        ) { Icon(if (mirrored) Icons.AutoMirrored.Outlined.KeyboardArrowLeft else Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = EtcColors.Text, modifier = Modifier.size(20.dp)) }
     }
 }
 
@@ -172,22 +175,22 @@ private val ACTIVE_SIZE = 70.dp
 private val CHIP_OUT = 48.dp
 private const val CHIP_ANGLE = 9f
 
-/** The angle (degrees, counter-clockwise from right) of point [p] round the dial's centre. */
-private fun angleOf(p: Offset, r: Float): Float = Math.toDegrees(atan2((r - p.y).toDouble(), (p.x - r).toDouble())).toFloat()
+/** The angle (degrees, counter-clockwise from right; [mirrored]: clockwise from left) of point [p] round the dial's centre. */
+private fun angleOf(p: Offset, r: Float, mirrored: Boolean): Float = Math.toDegrees(atan2((r - p.y).toDouble(), (if (mirrored) r - p.x else p.x - r).toDouble())).toFloat()
 
-/** A point at [deg] degrees on a circle of radius [ring] about the centre of a dial of radius [r]. */
-private fun polar(deg: Float, ring: Float, r: Float): Pair<Float, Float> {
+/** A point at [deg] degrees on a circle of radius [ring] about the centre of a dial of radius [r], left to right when [mirrored]. */
+private fun polar(deg: Float, ring: Float, r: Float, mirrored: Boolean): Pair<Float, Float> {
     val a = Math.toRadians(deg.toDouble())
-    return (r + ring * cos(a)).toFloat() to (r - ring * sin(a)).toFloat()
+    return (if (mirrored) r - ring * cos(a) else r + ring * cos(a)).toFloat() to (r - ring * sin(a)).toFloat()
 }
 
 /** Where tool [i] sits on the ring at [turn]: at the sight when turn = i × step, the others following anticlockwise. */
-private fun slot(i: Int, turn: Float, step: Float, ring: Float, r: Float): Pair<Float, Float> = polar(SIGHT + (turn - i * step), ring, r)
+private fun slot(i: Int, turn: Float, step: Float, ring: Float, r: Float, mirrored: Boolean): Pair<Float, Float> = polar(SIGHT + (turn - i * step), ring, r, mirrored)
 
 // GLOSSARY
-// - RotaryDial(names, active, onChoose, onActiveTap, modifier, diameter): the rotary tool dial with its settings chevron; the inner disc is the caller's.
+// - RotaryDial(names, active, onChoose, onActiveTap, modifier, diameter, mirrored): the rotary tool dial with its settings chevron; the inner disc is the caller's.
 // - DIAL_DIAMETER: 640 dp. SIGHT: the active sight's angle, 45°. RING, TRACK, INNER: the ring's, dashed track's and inner disc's radius shares.
 // - SLOT_SIZE, ACTIVE_SIZE: a tool's circle, 56 dp, and the active tool's, 70 dp. CHIP_OUT, CHIP_ANGLE: where the settings chevron sits.
-// - angleOf(p, r): a point's angle round the centre.
-// - polar(deg, ring, r): a point on the ring.
-// - slot(i, turn, step, ring, r): where a tool sits for the ring's turn.
+// - angleOf(p, r, mirrored): a point's angle round the centre.
+// - polar(deg, ring, r, mirrored): a point on the ring.
+// - slot(i, turn, step, ring, r, mirrored): where a tool sits for the ring's turn.

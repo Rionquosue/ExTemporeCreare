@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -55,6 +58,7 @@ import java.util.Date
 
 /** What the splash asks for. */
 class SplashActions(
+    val back: () -> Unit,
     val newDocument: () -> Unit,
     val open: () -> Unit,
     val openRecent: (RecentFiles.Recent) -> Unit,
@@ -67,10 +71,12 @@ class SplashActions(
  * The opening splash (`uistandards.md` §5.2): the identity with New Document and Open; up to ten
  * recent files newest first, in two rows of five on a wide screen (fewer a row on a narrow one,
  * order kept), each with its thumbnail, name and date, empty places shown faintly; a missing file
- * offers Locate and Remove; and Settings below.
+ * offers Locate and Remove; and Settings below. While a document is open ([documentOpen]) the
+ * first button goes back to it.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SplashScreen(recents: RecentFiles, revision: Int, actions: SplashActions) {
+fun SplashScreen(recents: RecentFiles, revision: Int, documentOpen: Boolean, actions: SplashActions) {
     val items = remember(revision) { recents.list() }
     Column(
         Modifier.fillMaxSize().background(EtcColors.Bg).verticalScroll(rememberScrollState()).padding(32.dp),
@@ -80,7 +86,8 @@ fun SplashScreen(recents: RecentFiles, revision: Int, actions: SplashActions) {
             Icon(Icons.Outlined.Edit, null, tint = EtcColors.Gold, modifier = Modifier.size(34.dp))
             Text("Ex-Tempore Creare", color = EtcColors.Text, fontFamily = FontFamily.Serif, fontSize = 40.sp, letterSpacing = 1.5.sp)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (documentOpen) SplashButton(Icons.AutoMirrored.Outlined.ArrowBack, "Back to document", actions.back)
             SplashButton(Icons.Outlined.Add, "New Document", actions.newDocument, primary = true)
             SplashButton(Icons.Outlined.FolderOpen, "Open…", actions.open)
         }
@@ -159,7 +166,7 @@ private fun RecentTile(recents: RecentFiles, item: RecentFiles.Recent?, actions:
 }
 
 // GLOSSARY
-// - SplashActions: what the splash asks for (new, open, open a recent, locate, remove, settings).
-// - SplashScreen(recents, revision, actions): the opening splash.
+// - SplashActions: what the splash asks for (back, new, open, open a recent, locate, remove, settings).
+// - SplashScreen(recents, revision, documentOpen, actions): the opening splash.
 // - RecentTile(recents, item, actions): one recent file or an empty place.
 // - SplashButton(icon, label, onClick, primary): a splash action pill.
