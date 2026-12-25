@@ -17,6 +17,7 @@ class Confirmation(val question: String, val label: String, val action: () -> Un
 fun ConfirmDialog(confirmation: Confirmation, onDone: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDone,
+        textContentColor = EtcColors.Text,
         text = { Text(confirmation.question) },
         confirmButton = { TextButton(onClick = { onDone(); confirmation.action() }) { Text(confirmation.label) } },
         dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } },

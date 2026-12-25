@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,7 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.extemporecreare.app.components.boards.ReferenceBoard
@@ -61,7 +62,7 @@ class BoardActions(
  * image Front, Remove and, when its file is missing, Relink. Holding an image opens its menu:
  * Delete, Embed (store the image inside the `.etcr`), Flip (Horizontal, Vertical) and Crop, which
  * shows the whole picture to crop with its corners until Done. Collapsing keeps the board, its
- * arrangement and camera. Pictures are read off the main thread as they are needed.
+ * arrangement and camera. [viewHeight]: how tall the view is. Pictures are read off the main thread as they are needed.
  */
 @Composable
 fun ReferenceBoardPanel(
@@ -73,8 +74,10 @@ fun ReferenceBoardPanel(
     actions: BoardActions,
     modifier: Modifier = Modifier,
     headerModifier: Modifier = Modifier,
+    viewHeight: Dp = BOARD_HEIGHT,
 ) {
     var menuFor by remember { mutableStateOf<String?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
     var menuAt by remember { mutableStateOf(Offset.Zero) }
     var flipMenu by remember { mutableStateOf(false) }
     var cropping by remember { mutableStateOf<String?>(null) }
@@ -106,33 +109,36 @@ fun ReferenceBoardPanel(
                 BoardCanvas(
                     board, revision, selected, cropping,
                     onSelect = actions.select,
-                    onMenu = { id, at -> actions.select(id); menuFor = id; menuAt = at; flipMenu = false },
+                    onMenu = { id, at -> actions.select(id); menuFor = id; menuAt = at; flipMenu = false; menuOpen = true },
                     onChanged = actions.changed,
-                    modifier = Modifier.fillMaxWidth().height(BOARD_HEIGHT).clip(RoundedCornerShape(10.dp)),
+                    modifier = Modifier.fillMaxWidth().height(viewHeight).clip(RoundedCornerShape(10.dp)),
                 )
-                val close = { menuFor = null; flipMenu = false }
-                DropdownMenu(
-                    expanded = menuFor != null,
-                    onDismissRequest = close,
-                    offset = with(density) { DpOffset(menuAt.x.toDp(), menuAt.y.toDp() - BOARD_HEIGHT) },
-                ) {
-                    val id = menuFor
-                    if (id != null && !flipMenu) {
-                        DropdownMenuItem(text = { Text("Delete") }, onClick = { board.remove(id); actions.select(null); actions.changed(); close() })
-                        DropdownMenuItem(text = { Text("Embed") }, onClick = { close(); actions.embed(id) }, enabled = !board.isEmbedded(id))
-                        DropdownMenuItem(text = { Text("Flip ›") }, onClick = { flipMenu = true })
-                        DropdownMenuItem(text = { Text("Crop") }, onClick = { cropping = id; close() })
-                    } else if (id != null) {
-                        DropdownMenuItem(text = { Text("Horizontal") }, onClick = { board.flip(id, true); board.checkpoint(); actions.changed(); close() })
-                        DropdownMenuItem(text = { Text("Vertical") }, onClick = { board.flip(id, false); board.checkpoint(); actions.changed(); close() })
+                // Its items stay while it fades: without them it would shrink and jump.
+                val close = { menuOpen = false }
+                // Anchored to the finger, so that it opens there whichever side it has room on.
+                Box(with(density) { Modifier.offset(menuAt.x.toDp(), menuAt.y.toDp()).size(1.dp) }) {
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = close,
+                    ) {
+                        val id = menuFor
+                        if (id != null && !flipMenu) {
+                            DropdownMenuItem(text = { Text("Delete") }, onClick = { board.remove(id); actions.select(null); actions.changed(); close() })
+                            DropdownMenuItem(text = { Text("Embed") }, onClick = { close(); actions.embed(id) }, enabled = !board.isEmbedded(id))
+                            DropdownMenuItem(text = { Text("Flip ›") }, onClick = { flipMenu = true })
+                            DropdownMenuItem(text = { Text("Crop") }, onClick = { cropping = id; close() })
+                        } else if (id != null) {
+                            DropdownMenuItem(text = { Text("Horizontal") }, onClick = { board.flip(id, true); board.checkpoint(); actions.changed(); close() })
+                            DropdownMenuItem(text = { Text("Vertical") }, onClick = { board.flip(id, false); board.checkpoint(); actions.changed(); close() })
+                        }
                     }
                 }
             }
             val name = board.fileName?.takeIf { it.isNotEmpty() } ?: "Unsaved board"
-            Text(name + if (board.modified) " •" else "", color = EtcColors.Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(name + if (board.modified) " •" else "", color = EtcColors.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (cropping != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Drag the corners to crop", color = EtcColors.Soft, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                    Text("Drag the corners to crop", color = EtcColors.Soft, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                     BoardButton("Done") { cropping = null; board.checkpoint(); actions.changed() }
                 }
             } else {
@@ -154,7 +160,7 @@ fun ReferenceBoardPanel(
 }
 
 /** The board view's height. */
-private val BOARD_HEIGHT = 240.dp
+val BOARD_HEIGHT = 240.dp
 
 /** A small text button in the board panel. */
 @Composable
@@ -169,6 +175,6 @@ private fun BoardButton(label: String, onClick: () -> Unit) {
 
 // GLOSSARY
 // - BoardActions(add, newBoard, open, save, relink, embed, select, changed, picture): what the board panel asks of the app.
-// - ReferenceBoardPanel(board, revision, selected, expanded, onToggle, actions, modifier, headerModifier): the Reference board panel.
-// - menuFor, menuAt, flipMenu, cropping: the image menu's image and place, its Flip submenu, the image being cropped.
+// - ReferenceBoardPanel(board, revision, selected, expanded, onToggle, actions, modifier, headerModifier, viewHeight): the Reference board panel.
+// - menuFor, menuOpen, menuAt, flipMenu, cropping: the image menu's image, whether it is open, its place, its Flip submenu, the image being cropped.
 // - BOARD_HEIGHT: the board view's height. BoardButton(label, onClick): a small text button in the board panel.

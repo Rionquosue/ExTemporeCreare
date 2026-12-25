@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,11 +39,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,10 +53,10 @@ import androidx.compose.ui.unit.sp
 import com.extemporecreare.app.components.documents.RecentFiles
 import com.extemporecreare.app.ui.theme.EtcColors
 import com.extemporecreare.app.ui.tools.SettingButton
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** What the splash asks for. */
 class SplashActions(
@@ -100,6 +102,8 @@ fun SplashScreen(recents: RecentFiles, revision: Int, documentOpen: Boolean, act
                         for (i in rowStart until minOf(rowStart + perRow, RecentFiles.MAX)) {
                             Box(Modifier.weight(1f)) { RecentTile(recents, items.getOrNull(i), actions) }
                         }
+                        // A last row with fewer files keeps the others' tile size.
+                        repeat(rowStart + perRow - RecentFiles.MAX) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
@@ -128,6 +132,9 @@ private fun SplashButton(icon: ImageVector, label: String, onClick: () -> Unit, 
     }
 }
 
+/** What a thumbnail's transparent parts show on, so that dark artwork can be seen. */
+private val PAGE = Color(0xFFE9E9E9)
+
 /** One recent file, or an empty place. */
 @Composable
 private fun RecentTile(recents: RecentFiles, item: RecentFiles.Recent?, actions: SplashActions) {
@@ -150,9 +157,9 @@ private fun RecentTile(recents: RecentFiles, item: RecentFiles.Recent?, actions:
             .clickable(enabled = !missing) { actions.openRecent(item) }.padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1.4f).background(EtcColors.Shell, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1.4f).background(if (thumb != null) PAGE else EtcColors.Shell, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
             thumb?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
-                ?: Text(if (missing) "Missing" else "", color = EtcColors.Soft, fontSize = 11.sp)
+                ?: Text(if (missing) "Missing" else "", color = EtcColors.Muted, fontSize = 12.sp)
         }
         Text(item.name, color = EtcColors.Text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.usedAt)), color = EtcColors.Muted, fontSize = 12.sp)
@@ -169,4 +176,5 @@ private fun RecentTile(recents: RecentFiles, item: RecentFiles.Recent?, actions:
 // - SplashActions: what the splash asks for (back, new, open, open a recent, locate, remove, settings).
 // - SplashScreen(recents, revision, documentOpen, actions): the opening splash.
 // - RecentTile(recents, item, actions): one recent file or an empty place.
+// - PAGE: what shows through a thumbnail's transparent parts.
 // - SplashButton(icon, label, onClick, primary): a splash action pill.

@@ -46,14 +46,14 @@ import com.extemporecreare.app.ui.theme.EtcColors
  * essential actions Save, Undo and Redo as pills with an icon and a label, and beside
  * Redo a contrast circle that shows the canvas in greyscale and the horizontal mirror, which mirrors
  * the view across the document's up/down axis. No
- * branding while the app is in use (the owner's decision; the splash keeps it).
+ * branding while the app is in use (the owner's decision; the splash keeps it). [onUndo] or [onRedo] is `null` when there is no such step.
  */
 @Composable
 fun TopBar(
     menu: List<MenuCategory>,
     onSave: () -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
+    onUndo: (() -> Unit)?,
+    onRedo: (() -> Unit)?,
     onGreyscale: () -> Unit,
     greyscale: Boolean,
     onMirror: () -> Unit,
@@ -84,24 +84,25 @@ fun TopBar(
     }
 }
 
-/** A pill button: an icon and a label. */
+/** A pill button: an icon and a label, greyed when there is nothing for it to do ([onClick] `null`). */
 @Composable
-private fun Pill(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun Pill(icon: ImageVector, label: String, onClick: (() -> Unit)?) {
+    val ink = if (onClick != null) EtcColors.Text else EtcColors.Soft.copy(alpha = 0.6f)
     val shape = RoundedCornerShape(22.dp)
     Row(
         Modifier
             .height(44.dp)
             .shadow(6.dp, shape, ambientColor = EtcColors.Bg, spotColor = EtcColors.Bg)
             .background(EtcColors.Panel2, shape)
-            .border(1.dp, EtcColors.Line, shape)
-            .clickable(onClick = onClick)
+            .border(1.dp, if (onClick != null) EtcColors.Line else EtcColors.LineSoft, shape)
+            .clickable(enabled = onClick != null) { onClick?.invoke() }
             .semantics { contentDescription = label }
             .padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(icon, null, tint = EtcColors.Text, modifier = Modifier.size(20.dp))
-        Text(label, color = EtcColors.Text, fontSize = 15.sp)
+        Icon(icon, null, tint = ink, modifier = Modifier.size(20.dp))
+        Text(label, color = ink, fontSize = 15.sp)
     }
 }
 
@@ -134,5 +135,5 @@ val BAR_HEIGHT = 68.dp
 // GLOSSARY
 // - TopBar(menu, onSave, onUndo, onRedo, onGreyscale, greyscale, onMirror, mirrored, modifier): the top bar.
 // - RoundSwitch(icon, label, on, onClick): the greyscale and horizontal mirror switches. MirrorIcon: a shape and its mirror image.
-// - Pill(icon, label, onClick): a pill button with an icon and a label.
+// - Pill(icon, label, onClick): a pill button with an icon and a label, greyed without an onClick.
 // - BAR_HEIGHT: the top bar's height, 68 dp.

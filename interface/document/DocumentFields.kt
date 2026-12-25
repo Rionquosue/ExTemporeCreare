@@ -17,7 +17,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -37,8 +36,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.extemporecreare.app.ui.settings.PageButton
 import com.extemporecreare.app.ui.color.ColorPicker
+import com.extemporecreare.app.ui.common.MenuOption
+import com.extemporecreare.app.ui.settings.PageButton
 import com.extemporecreare.app.ui.theme.EtcColors
 import com.extemporecreare.app.ui.tools.formatNumber
 
@@ -63,7 +63,7 @@ fun <T> PickField(label: String, value: String, options: List<Pair<T, String>>, 
     Box(modifier) {
         PickFace(label, value) { open = true }
         DropdownMenu(open, { open = false }) {
-            for ((option, text) in options) DropdownMenuItem(text = { Text(text) }, onClick = { open = false; onPick(option) })
+            for ((option, text) in options) MenuOption(text, text == value) { open = false; onPick(option) }
         }
     }
 }
@@ -108,7 +108,7 @@ private fun UnitPicker(unit: String, units: List<String>, onUnit: (String) -> Un
             Icon(Icons.Outlined.ArrowDropDown, "Units")
         }
         DropdownMenu(open, { open = false }) {
-            for (u in units) DropdownMenuItem(text = { Text(u) }, onClick = { open = false; onUnit(u) })
+            for (u in units) MenuOption(u, u == unit) { open = false; onUnit(u) }
         }
     }
 }

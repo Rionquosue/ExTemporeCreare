@@ -9,9 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,7 +59,7 @@ fun ExportToolSettingsPanel(tool: ExportTool, engine: EngineBridge, revision: In
     LaunchedEffect(revision) { if (tool.revealDimensions) tool.dimensionsShown() }
     val list = tool.slices
     val selected = list.slices.firstOrNull { it.id == tool.selectedId }
-    ToolSettingsWindow("Export Settings", Modifier.verticalScroll(rememberScrollState())) {
+    ToolSettingsWindow("Export Settings", Modifier.fillMaxWidth()) {
         val scopes = ExportScope.entries.filter { it != ExportScope.WHOLE_DOCUMENT || finite }
         SettingChoice("Scope", scopes.map { it to it.label }, tool.scope) { tool.chooseScope(it); tick++ }
         if (tool.scope == ExportScope.AUTO_CONTENT && list.contentBounds == null) {
@@ -70,7 +68,7 @@ fun ExportToolSettingsPanel(tool: ExportTool, engine: EngineBridge, revision: In
         Text("Slices", color = EtcColors.Muted, fontSize = 12.sp)
         if (list.slices.isEmpty()) SettingNote("No slices yet")
         for (slice in list.slices) {
-            SliceRow(slice, slice.id == tool.selectedId, onSelect = { tool.select(slice.id); tick++ }, onVisible = {
+            SliceRow(slice, slice.id == tool.selectedId, onSelect = { tool.select(slice.id); done(ToolResult.NONE) }, onVisible = {
                 done(tool.setOutput(engine, slice.id, JSONObject().put("visible", it)))
             })
         }
@@ -91,12 +89,12 @@ private fun SliceRow(slice: ExportSlice, selected: Boolean, onSelect: () -> Unit
             .background(if (selected) EtcColors.Panel2 else EtcColors.Panel, RoundedCornerShape(8.dp))
             .border(1.dp, if (selected) EtcColors.Gold else EtcColors.LineSoft, RoundedCornerShape(8.dp))
             .clickable(onClick = onSelect)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(slice.name, color = if (slice.visible) EtcColors.Text else EtcColors.Soft, fontSize = 12.sp)
-        SettingSwitch("", slice.visible, onVisible)
+        SettingSwitch("", slice.visible, Modifier, "Show ${slice.name}", onVisible)
     }
 }
 
@@ -115,7 +113,7 @@ private fun SliceEditor(
         androidx.compose.material3.OutlinedTextField(
             value = name,
             onValueChange = { name = it },
-            label = { Text("Name", fontSize = 11.sp) },
+            label = { Text("Name", fontSize = 12.sp) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )

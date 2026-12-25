@@ -5,8 +5,9 @@
 //! - A splotch is an image object whose image key starts with [`BLOCK_KEY_PREFIX`]. It keeps the
 //!   resolution it was started at: the zoom of the view, in pixels per point.
 //! - When the pen goes down ([`begin`]) the stroke's splotch is ready at once: the view's frame
-//!   plus a buffer ([`BUFFER_SHARE`] of it on each side). It is an existing splotch that covers the
-//!   view at a resolution within [`ZOOM_TOLERANCE`] of the zoom, else a new one. A locked splotch is
+//!   plus a buffer ([`BUFFER_SHARE`] of it on each side). It is the top object of the layer
+//!   new art goes into when that is a splotch covering the view at a resolution within
+//!   [`ZOOM_TOLERANCE`] of the zoom, else a new one above what the layer holds. A locked splotch is
 //!   always the one painted; when the view goes past it, it grows to take in the view's frame and
 //!   buffer (up to [`MAX_SIDE`] pixels a side and [`MAX_PIXELS`] in all).
 //! - The brush's size is in screen pixels, or with a locked splotch in the splotch's own pixels, so
@@ -28,7 +29,7 @@
 //!   [`Stroke::tick`]); on release it settles ([`Stroke::finish`]).
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::{Value, json};
 use vectorcraft_color::Paint;
@@ -251,22 +252,72 @@ fn area_of(w: u32, h: u32, xf: Affine) -> Rect {
     xf.transform_rect_bbox(Rect::new(0.0, 0.0, f64::from(w), f64::from(h)))
 }
 
-/// The topmost editable splotch that covers `view` at a resolution within [`ZOOM_TOLERANCE`] of `zoom`.
-fn reusable(doc: &vectorcraft_doc::Document, view: Rect, zoom: f64) -> Option<NodeId> {
-    let mut found = None;
+/// The top object of `parent`, where new art goes, when it is an editable splotch that covers `view`
+/// at a resolution within [`ZOOM_TOLERANCE`] of `zoom` and is [`paintable`]. One under other art is
+/// not reused: the stroke would land beneath what was drawn before it.
+fn reusable(doc: &vectorcraft_doc::Document, parent: Option<NodeId>, view: Rect, zoom: f64) -> Option<NodeId> {
     let eps = 1e-6;
+    let n = doc.children(parent)?.last()?;
+    let (_, w, h, xf) = block_of(n)?;
+    let a = area_of(w, h, xf);
+    let covers = a.x0 <= view.x0 + eps && a.y0 <= view.y0 + eps && a.x1 + eps >= view.x1 && a.y1 + eps >= view.y1;
+    let fits = covers && (resolution_of(xf) / zoom - 1.0).abs() <= ZOOM_TOLERANCE;
+    (fits && doc.is_editable(n.id) && paintable(doc, n.id)).then_some(n.id)
+}
+
+/// Whether splotch `id` can take a stroke now: while a mask (a pattern, a symbol) is edited, only
+/// what is in its editing layer.
+fn paintable(doc: &vectorcraft_doc::Document, id: NodeId) -> bool {
+    super::shaper::editing_layer(doc).is_none_or(|layer| doc.ancestry(id).is_some_and(|a| a.contains(&layer)))
+}
+
+/// The pixels of a splotch's image `bytes` that hold paint (x0, y0, x1, y1), or `None` when none
+/// do. Kept while the image is, so it is decoded once.
+fn painted_box(bytes: &Arc<Vec<u8>>) -> Option<[u32; 4]> {
+    type Kept = Vec<(Weak<Vec<u8>>, Option<[u32; 4]>)>;
+    static KEPT: Mutex<Kept> = Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    kept.retain(|(of, _)| of.strong_count() > 0);
+    if let Some((_, found)) = kept.iter().find(|(of, _)| std::ptr::eq(of.as_ptr(), Arc::as_ptr(bytes))) {
+        return *found;
+    }
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let mut found: Option<[u32; 4]> = None;
+    for (x, y, p) in img.enumerate_pixels() {
+        if p.0[3] > 0 {
+            found = union(found, Some([x, y, x + 1, y + 1]));
+        }
+    }
+    kept.push((Arc::downgrade(bytes), found));
+    found
+}
+
+/// `doc` with each splotch cut to its paint, one without paint hidden, for measuring the art: a
+/// splotch is as large as the view it was painted in.
+pub(crate) fn cut_to_paint(doc: &vectorcraft_doc::Document) -> std::borrow::Cow<'_, vectorcraft_doc::Document> {
+    let mut cuts = Vec::new();
     doc.walk(|n| {
-        if let Some((_, w, h, xf)) = block_of(n)
-            && doc.is_editable(n.id)
-            && (resolution_of(xf) / zoom - 1.0).abs() <= ZOOM_TOLERANCE
+        if let Some((key, _, _, xf)) = block_of(n)
+            && let Some(blob) = doc.images.get(key)
         {
-            let a = area_of(w, h, xf);
-            if a.x0 <= view.x0 + eps && a.y0 <= view.y0 + eps && a.x1 + eps >= view.x1 && a.y1 + eps >= view.y1 {
-                found = Some(n.id);
-            }
+            cuts.push((n.id, xf, painted_box(&blob.bytes)));
         }
     });
-    found
+    if cuts.is_empty() {
+        return std::borrow::Cow::Borrowed(doc);
+    }
+    let mut cut = doc.clone();
+    for (id, xf, paint) in cuts {
+        let Some(n) = cut.node_mut(id) else { continue };
+        match (paint, &mut n.kind) {
+            (Some([x0, y0, x1, y1]), NodeKind::Image(im)) => {
+                im.xf = xf * Affine::translate((f64::from(x0), f64::from(y0)));
+                (im.width, im.height) = (x1 - x0, y1 - y0);
+            }
+            _ => n.visible = false,
+        }
+    }
+    std::borrow::Cow::Owned(cut)
 }
 
 /// How much of a dab of `radius` pixels covers a pixel `d` pixels from its centre, at `hardness` 0..1.
@@ -346,6 +397,9 @@ pub struct Stroke {
     opening: Option<bristle::Opening>,
     /// The last sample's time on the sheet's clock.
     wet_time: Option<f64>,
+    /// The time since the last stroke was kept (ms), when the caller keeps it: the sheet's ink moves
+    /// on by it as the stroke starts.
+    idle: Option<f64>,
     /// The streamlined position (splotch pixels), and the last raw sample (splotch pixels, time,
     /// pressure, tilt).
     smooth: Option<Point>,
@@ -533,11 +587,12 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         Some(v) => {
             let id = NodeId(v.as_u64().ok_or_else(|| bad(C, "`locked` must be an object id"))?);
             doc.node(id).and_then(block_of).ok_or_else(|| bad(C, format!("{} is not a paint splotch", id.0)))?;
-            Some(id)
+            // A mask being painted takes the stroke, not the canvas locked outside it.
+            Some(id).filter(|id| paintable(doc, *id))
         }
         None => None,
     };
-    let target = locked.or_else(|| reusable(doc, view, zoom));
+    let target = locked.or_else(|| reusable(doc, s.doc().ok()?.target_parent().ok()?, view, zoom));
     let (key, old, xf) = match target.and_then(|id| doc.node(id)).and_then(block_of) {
         Some((key, w, h, xf)) => {
             let blob = doc.images.get(key).ok_or_else(|| bad(C, "the paint splotch's pixels are missing"))?;
@@ -565,7 +620,7 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
     };
     let (w, h) = ((x1 - x0) as u64, (y1 - y0) as u64);
     if w > u64::from(MAX_SIDE) || h > u64::from(MAX_SIDE) || w * h > MAX_PIXELS {
-        return Err(bad(C, "the paint splotch would grow too large: unlock it, or paint at a lower zoom"));
+        return Err(bad(C, if locked.is_some() { "the locked canvas would grow too large: unlock it, or move the view back over it" } else { "the view takes in too much to paint on: zoom in" }));
     }
     let (w, h) = (w.max(1) as u32, h.max(1) as u32);
     let base = if (x0, y0, u64::from(w), u64::from(h)) == (0.0, 0.0, u64::from(old.width()), u64::from(old.height())) {
@@ -636,6 +691,7 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         wet_tail: VecDeque::new(),
         opening,
         wet_time: None,
+        idle: p.get("idle").and_then(Value::as_f64).filter(|v| v.is_finite()).map(|v| v.max(0.0)),
         smooth: None,
         last_raw: None,
         speed: 0.0,
@@ -890,7 +946,8 @@ impl Stroke {
 
     /// The stroke's own layer over the splotch pixels `x`, `y`, `width` × `height` (clipped to the
     /// splotch): premultiplied RGBA, rows top to bottom, as an Android `ARGB_8888` bitmap holds
-    /// them. The app draws it over the canvas while the stroke lasts.
+    /// them. The app draws it over the canvas while the stroke lasts, so it holds only what the
+    /// stroke adds: the splotch's kept pixels are in the canvas already.
     pub fn layer_pixels(&self, x: u32, y: u32, width: u32, height: u32) -> Vec<u8> {
         let _t = etc_ink::profile::time(etc_ink::profile::Section::StrokePixels);
         let mut out = vec![0u8; (width as usize) * (height as usize) * 4];
@@ -903,7 +960,7 @@ impl Stroke {
             for row in 0..ch {
                 for col in 0..cw {
                     let i = (row as usize * width as usize + col as usize) * 4;
-                    out[i..i+4].copy_from_slice(&wet.preview(x + col, y + row));
+                    out[i..i + 4].copy_from_slice(&added(wet.preview(x + col, y + row), self.base.get_pixel(x + col, y + row).0));
                 }
             }
             return out;
@@ -1088,6 +1145,26 @@ fn stroke_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 /// A straight-alpha RGBA pixel as 0..1.
 fn straight(p: [u8; 4]) -> [f64; 4] {
     p.map(|v| f64::from(v) / 255.0)
+}
+
+/// What has to lie over the straight-alpha pixel `base` for it to show `shown` (premultiplied) →
+/// premultiplied, transparent where nothing changed or `shown` holds less than `base`.
+fn added(shown: [u8; 4], base: [u8; 4]) -> [u8; 4] {
+    let a = u16::from(base[3]);
+    let under = [0, 1, 2].map(|k| ((u16::from(base[k]) * a + 127) / 255) as u8);
+    if a == 0 || shown[3] < base[3] || (shown[3] == base[3] && shown[..3] == under) {
+        return if a == 0 { shown } else { [0; 4] };
+    }
+    let f = |v: u8| f32::from(v) / 255.0;
+    let mut cover = if base[3] < 255 { 1.0 - (1.0 - f(shown[3])) / (1.0 - f(base[3])) } else { 0.0 };
+    for k in 0..3 {
+        let (t, b) = (f(shown[k]), f(under[k]));
+        cover = cover.max(if t < b { 1.0 - t / b } else if b < 1.0 { (t - b) / (1.0 - b) } else { 0.0 });
+    }
+    let q = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    let alpha = q(cover);
+    let c = |k: usize| q(f(shown[k]) - (1.0 - cover) * f(under[k])).min(alpha);
+    [c(0), c(1), c(2), alpha]
 }
 
 /// Transparent ink letting through `t` per channel over the straight-alpha pixel `base` → the
@@ -1275,6 +1352,7 @@ mod tests {
 // - `specs`: the `paint.stroke` command.
 // - `DEFAULT_SAMPLE_MS`: the time between pen samples without times, 8 ms. `FAST_SPEED`: a fast pen, 2.5 screen px a ms.
 // - `BRISTLES`: a dry brush's bristles, 24. `GRAIN_POINTS`: a grain pixel at 100 %, 0.5 pt. `TAPER_MIN`: the thinnest a taper leaves a dab, 5 %.
+// - `added`: what a stroke's pixel adds over the splotch's kept pixel, for the live layer.
 // - `straight`, `glaze`: a pixel as 0..1; transparent ink multiplying what the layer holds (glazing).
 // - `inkmaps`: the built-in bristle tip and paper grain. `inkflow`: wet ink on absorbent paper (`InkParams`, `InkSim`). `SETTLE_STEPS`: the most steps wet ink runs to settle on release, 6000.
 // - `Brush`: a stroke's size, hardness, spacing, flow, opacity, pressure sizing and colour, and its ink settings (speed, taper, streamline, pressure flow and opacity, tip, grain, dryness, wet edges).
@@ -1288,7 +1366,9 @@ mod tests {
 // - `block_of`: a node's splotch fields, if it is one.
 // - `resolution_of`: a splotch's pixels per point.
 // - `area_of`: the document area a splotch covers.
-// - `reusable`: the topmost splotch covering the view at about the zoom.
+// - `reusable`: the top object of the layer new art goes into, when it is a splotch covering the view at about the zoom.
+// - `paintable`: whether a splotch can take a stroke now (in the mask being edited, if one is).
+// - `painted_box`: the pixels of a splotch that hold paint, kept while its image is. `cut_to_paint`: a document whose splotches are cut to their paint, for measuring.
 // - `dab_cover`: how much of a pixel a soft or hard round dab covers.
 // - `Decoded`: a splotch's decoded pixels kept between strokes.
 // - `Decoded::wetted`: its paper memory's bytes and pixels. `WETTED_SUFFIX`: a paper memory's key after its splotch's, "~wet". `wetted_of`: the paper memories of a layer's splotches.

@@ -1,5 +1,7 @@
 package com.extemporecreare.app.ui.panels
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,6 +54,9 @@ import org.json.JSONArray
  */
 class LayersViewState(val scroll: ScrollState, val folders: SnapshotStateMap<Long, Boolean>)
 
+/** The Layers panel's width, which Export Settings takes over. */
+val LAYERS_WIDTH = 400.dp
+
 /** What the Layers panel can ask of the document. */
 class LayersActions(
     val card: LayerCardActions,
@@ -73,6 +78,7 @@ class LayersActions(
  * Texture opens the Texture library, where a texture is picked; Filter offers the filters a filter
  * layer can apply (it filters everything below it on the page, `uistandards.md` §7.3).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LayersPanel(
     rows: JSONArray,
@@ -84,9 +90,9 @@ fun LayersPanel(
     modifier: Modifier = Modifier,
     headerModifier: Modifier = Modifier,
 ) {
-    FloatingPanel("Layers", Icons.Outlined.Layers, count(rows), expanded, onToggle, 368.dp, modifier, headerModifier) {
+    FloatingPanel("Layers", Icons.Outlined.Layers, count(rows), expanded, onToggle, LAYERS_WIDTH, modifier, headerModifier) {
         // The creation row as a strip of text buttons under the header.
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Create(Icons.Outlined.Category, "Vector", actions.newVector)
             Create(Icons.Outlined.Brush, "Raster", actions.newRaster)
             Box {
@@ -118,7 +124,7 @@ fun LayersPanel(
             hint = hint,
         )
         Column(
-            Modifier.heightIn(max = 520.dp).verticalScroll(view.scroll).padding(horizontal = 10.dp),
+            Modifier.weight(1f, fill = false).heightIn(max = 520.dp).verticalScroll(view.scroll).padding(horizontal = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             for (i in 0 until rows.length()) rows.optJSONObject(i)?.let { LayerCard(it, 0, actions.card, drag, view.folders, masks) }
@@ -166,7 +172,7 @@ private fun Create(icon: ImageVector, label: String, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = EtcColors.Muted, modifier = Modifier.size(15.dp))
-        Text(label, color = EtcColors.Muted, fontSize = 14.sp)
+        Text(label, color = EtcColors.Muted, fontSize = 14.sp, softWrap = false)
     }
 }
 
@@ -185,6 +191,7 @@ private fun FooterButton(icon: ImageVector, description: String, onClick: () -> 
 
 // GLOSSARY
 // - LayersActions: what the panel asks of the document (cards, new vector/raster layer, folder, delete, move).
+// - LAYERS_WIDTH: the panel's width, 400 dp.
 // - LayersViewState: the panel's scroll and collapsed folders, kept while Export Settings shows.
 // - LayersPanel(rows, expanded, onToggle, actions, view, modifier, headerModifier): the Layers panel.
 // - dropAt(bounds, dragged, y): where a dragged card would go.

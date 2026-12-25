@@ -34,7 +34,7 @@ object EtcColors {
     val Muted = Color(0xFFA4AEB7)
 
     /** Subdued text (`--soft`). */
-    val Soft = Color(0xFF778492)
+    val Soft = Color(0xFF8997A5)
 
     /** Active / primary accent (`--gold`). */
     val Gold = Color(0xFFEFC98C)
@@ -46,10 +46,10 @@ object EtcColors {
     val Teal = Color(0xFF83C5BB)
 }
 
-/** The tokens as a Material colour scheme, for windows whose fields, menus and buttons are Material's own. */
+/** The tokens as the app's Material colour scheme, for the fields, menus, windows and buttons that are Material's own; field outlines are Soft, so that they can be seen. */
 val EtcScheme = darkColorScheme(
     primary = EtcColors.Gold, onPrimary = EtcColors.Bg, surface = EtcColors.Shell, onSurface = EtcColors.Text, onSurfaceVariant = EtcColors.Muted,
-    surfaceContainer = EtcColors.Panel2, surfaceContainerHigh = EtcColors.Shell, outline = EtcColors.Line, outlineVariant = EtcColors.LineSoft,
+    surfaceContainer = EtcColors.Panel2, surfaceContainerHigh = EtcColors.Shell, outline = EtcColors.Soft, outlineVariant = EtcColors.LineSoft,
 )
 
 // GLOSSARY

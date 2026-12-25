@@ -75,11 +75,10 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
     private var livePath: LivePath? = null
 
     /**
-     * A finished stroke still drawn until a render of document revision [heldUntil] or later
-     * arrives: the Brush's splotch bitmap with where it goes, or a path tool's path.
+     * Finished strokes still drawn until a render that includes them arrives: a raster tool's
+     * splotches, and a path tool's path (from document revision [heldUntil]).
      */
-    private var heldTiles: LiveTiles? = null
-    private var heldPlace: DoubleArray? = null
+    private val heldStrokes = ArrayList<HeldStroke>()
     private var heldPath: LivePath? = null
     private var heldUntil = 0
 
@@ -180,7 +179,8 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
     override fun onDraw(canvas: Canvas) {
         val started = if (Profiler.enabled) System.nanoTime() else 0L
         Profiler.strokeLive = (state.activeTool as? RasterStrokeTool<*>)?.live != null
-        // Wet ink moves on with time, and a stroke that has dried is kept.
+        // The worker redraws the canvas when it has more; wet ink moves on with time, and a stroke that has dried is kept.
+        (state.activeTool as? RasterStrokeTool<*>)?.onFrame = { postInvalidateOnAnimation() }
         Profiler.time("ui.tickTools") { state.tickTools(android.os.SystemClock.uptimeMillis()) }
         // The workspace colour stays inside the view, off the system bars.
         canvas.clipRect(0, 0, width, height)
@@ -200,6 +200,7 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         canvas.save()
         canvas.rotate(cam.screenTurn, width / 2f, height / 2f)
         val upright = cam.upright()
+        holdEnded()
         drawHeld(canvas, upright)
         Profiler.time("ui.liveStroke") { drawLiveStroke(canvas, upright) }
         (state.activeTool as? CropTool)?.canvasBox?.let { b -> overlays.box(canvas, upright.toScreen(b.left, b.top, b.width, b.height, width, height), true) }
@@ -259,17 +260,14 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         canvas.drawPath(p, pathPaint)
     }
 
-    /** A finished stroke held until a render includes it ([heldUntil]), then let go. */
+    /** A finished raster stroke's [tiles], drawn until a render of document revision [until] or later. */
+    private class HeldStroke(val stroke: RasterStrokeTool.LiveStroke, val tiles: LiveTiles, val until: Int)
+
+    /** Finished strokes held until a render includes them, then let go. */
     private fun drawHeld(canvas: Canvas, cam: Camera) {
-        if (renderedRevision >= heldUntil) {
-            heldTiles = null
-            heldPlace = null
-            heldPath = null
-            return
-        }
-        val t = heldTiles ?: return
-        val r = heldPlace ?: return
-        t.draw(canvas, cam.toScreen(r[0], r[1], r[2], r[3], width, height), bitmapPaint)
+        if (renderedRevision >= heldUntil) heldPath = null
+        heldStrokes.removeAll { renderedRevision >= it.until }
+        for (h in heldStrokes) h.tiles.draw(canvas, cam.toScreen(h.stroke.x, h.stroke.y, h.stroke.width, h.stroke.height, width, height), bitmapPaint)
     }
 
     /**
@@ -311,28 +309,23 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         }
     }
 
+    /** A raster stroke that just ended is held, from this frame on, until the render that includes it arrives; a new one gets its tiles. */
+    private fun holdEnded() {
+        val live = (state.activeTool as? RasterStrokeTool<*>)?.live
+        if (live === liveFor) return
+        val ended = liveFor
+        val tiles = liveTiles
+        if (ended != null && tiles != null) heldStrokes.add(HeldStroke(ended, tiles, state.revision))
+        liveTiles = live?.let { LiveTiles(it.pixelsWide.coerceAtLeast(1), it.pixelsHigh.coerceAtLeast(1)) }
+        liveFor = live
+    }
+
     /** The Brush's live stroke: the pixels its worker fetched copied into its tiles, the splotch drawn in place. */
     private fun drawLiveStroke(canvas: Canvas, cam: Camera) {
         val brush = state.activeTool as? RasterStrokeTool<*>
-        val live = brush?.live ?: run {
-            // A stroke that just ended stays drawn until the render that includes it arrives.
-            val ended = liveFor
-            if (ended != null && liveTiles != null) {
-                heldTiles = liveTiles
-                heldPlace = doubleArrayOf(ended.x, ended.y, ended.width, ended.height)
-                heldUntil = state.revision
-            }
-            liveTiles = null
-            liveFor = null
-            return
-        }
-        if (liveFor == null || liveFor?.pixelsWide != live.pixelsWide || liveFor?.pixelsHigh != live.pixelsHigh || liveFor?.x != live.x || liveFor?.y != live.y) {
-            liveTiles = LiveTiles(live.pixelsWide.coerceAtLeast(1), live.pixelsHigh.coerceAtLeast(1))
-        }
-        liveFor = live
+        val live = brush?.live
+        if (brush == null || live == null) return
         val target = liveTiles ?: return
-        // The worker's newest pixels; it redraws the canvas when it has more.
-        brush.onFrame = { postInvalidateOnAnimation() }
         brush.takeFrame()?.let { f ->
             val part = Bitmap.createBitmap(f.width, f.height, Bitmap.Config.ARGB_8888)
             f.pixels.rewind()
@@ -714,7 +707,8 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 // - rendered, renderedCamera, renderedRevision, rendering: the last render and whether one is under way.
 // - worker, main: the render thread and the main thread's handler.
 // - liveTiles, liveFor: the Brush's live stroke tiles and its stroke. LiveTiles: a splotch as 256-pixel tiles with a one-pixel apron; paint(part, x, y), draw(canvas, dst, paint). livePath: a path tool's stroke in progress.
-// - heldTiles, heldPlace, heldPath, heldUntil: a finished stroke drawn until a render of revision heldUntil arrives. pathPaint: a live path's paint.
+// - holdEnded(): hold a raster stroke that just ended, before the held ones are drawn.
+// - heldStrokes (HeldStroke), heldPath, heldUntil: finished strokes drawn until a render of their revision arrives. pathPaint: a live path's paint.
 // - touch, pointer, lastX, lastY, navigating, turned: what the current touch does (Touch), its pointer, two fingers' last pose and their own turn.
 // - tapping, landed, mostFingers, touchCamera, held, release, slop: telling a tap from a stroke. quality: rendered pixels per screen pixel.
 // - picking, pickPaint, Picked: the colour being picked. renderMatrix(rc): the render's pixels → the screen.

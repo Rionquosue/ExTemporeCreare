@@ -56,6 +56,9 @@ import org.json.JSONObject
 class EditorState(private val context: Context) {
 
     companion object {
+        /** How the engine begins its answer when a command has nothing to act on: its own name for it, which isn't shown. */
+        private val UNAVAILABLE = Regex("^(command `[^`]*` is not available right now|invalid parameters for `[^`]*`): ")
+
         /** The recovery copies' folder in the app's files. */
         const val RECOVERY_FOLDER = "recovery"
 
@@ -274,10 +277,18 @@ class EditorState(private val context: Context) {
     }
 
     /** The file of the engine's active document, or null when it was never saved. */
-    private fun activeFile(): Uri? {
+    private fun activeFile(): Uri? = activeDocument()?.takeIf { !it.isNull("path") }?.let { Uri.parse(it.optString("path")) }
+
+    /** The engine's active document as [EngineBridge.documents] lists it, or null when none is open. */
+    private fun activeDocument(): JSONObject? {
         val list = JSONObject(engine.documents()).optJSONArray("ok") ?: return null
-        val active = (0 until list.length()).map { list.getJSONObject(it) }.firstOrNull { it.optBoolean("active") } ?: return null
-        return if (active.isNull("path")) null else Uri.parse(active.optString("path"))
+        return (0 until list.length()).map { list.getJSONObject(it) }.firstOrNull { it.optBoolean("active") }
+    }
+
+    /** The file name Save as offers: the document's own name. */
+    fun fileName(): String {
+        val name = activeFile()?.let { displayName(it) } ?: activeDocument()?.optString("title")?.removeSuffix(" [Recovered]")
+        return (name?.removeSuffix(".etc")?.trim().orEmpty().ifEmpty { "Untitled" }) + ".etc"
     }
 
     /** Run [action], which puts another document in place of the open ones, once their unsaved changes are saved or discarded. */
@@ -497,6 +508,13 @@ class EditorState(private val context: Context) {
         }
     }
 
+    /** Whether there is a step to undo (a stroke still drying is one) and one to redo. */
+    fun steps(): Pair<Boolean, Boolean> {
+        val s = EngineAnswer(engine.state()).okObject
+        val drying = (activeTool as? RasterStrokeTool<*>)?.drying == true
+        return (drying || s?.optBoolean("undo") == true) to (s?.optBoolean("redo") == true)
+    }
+
     /** Undo or redo one step. */
     fun undo() = step("edit.undo")
     fun redo() = step("edit.redo")
@@ -639,6 +657,7 @@ class EditorState(private val context: Context) {
 
     /** After a new or opened document: colours, tool, camera and panels again. */
     private fun afterDocumentChange() {
+        tools.forEach { (it as? RasterStrokeTool<*>)?.documentChanged() }
         readColors()
         show(activeTool.activate(engine, viewJson()))
         restoreCamera()
@@ -660,7 +679,7 @@ class EditorState(private val context: Context) {
 
     /** Show [error] until it is dismissed, if not null. */
     fun show(error: String?) {
-        if (error != null) this.error = error
+        if (error != null) this.error = error.replace(UNAVAILABLE, "").replaceFirstChar { it.uppercase() }
     }
 }
 
@@ -674,7 +693,7 @@ class EditorState(private val context: Context) {
 // - unsaved, replacing(action), askUnsaved(left, action): Save, Discard or Cancel before another document takes the open one's place.
 // - OpenDocument, documents(), closeOthers(): the engine's open documents. stay(): the open document stays.
 // - saveOpen(next), savedAs(uri), askSaveAs, afterSave: save the document being left, through Save as when it has no file.
-// - documentUri: the open document's URI. activeFile(): the engine's active document's file. viewW, viewH: the canvas size.
+// - documentUri: the open document's URI. activeDocument(), activeFile(): the engine's active document and its file. fileName(): the name Save as offers. viewW, viewH: the canvas size.
 // - debugOn, penReading, renderMs: debug mode's state for the readout.
 // - settings: the app's global settings. folders: the default folders' access and names. openSettings(), closeSettings(): the Settings page. limitUndo(): the undo memory limit. showDebug(on): the debug readout.
 // - lentFrom, borrowEraser(), returnEraser(): the Eraser for one stroke of the pen's eraser end or button.
@@ -693,7 +712,7 @@ class EditorState(private val context: Context) {
 // - onViewSize(w, h): the canvas size; restores the camera the first time. fitArtwork(): fit the first artboard or the artwork.
 // - viewJson(): the zoom and view frame for the tools.
 // - chooseTool(index): make a tool active. pointer(event): feed a canvas event to the active tool.
-// - undo(), redo(), step(command): one step back or forward.
+// - undo(), redo(), step(command): one step back or forward. steps(): whether there is one to undo and to redo. UNAVAILABLE: the start of an engine message that isn't shown.
 // - colors, colorWorkspaceOpen: the colour workspace's library and whether it is open. setColor(which, hex): set primary or alternate.
 // - confirm: a question to confirm before a destructive action.
 // - mirror(): mirror the view across the document's up/down axis. swapColors(): swap primary and alternate. readColors(answer): read the defaults.

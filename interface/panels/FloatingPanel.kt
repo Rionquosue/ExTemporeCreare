@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +79,8 @@ fun FloatingPanel(
     }
     Column(
         modifier
+            // Touches between its controls stay on the panel: they don't draw on the canvas under it.
+            .pointerInput(Unit) {}
             .width(width)
             .shadow(14.dp, shape, ambientColor = EtcColors.Bg, spotColor = EtcColors.Bg)
             .background(EtcColors.Panel, shape)

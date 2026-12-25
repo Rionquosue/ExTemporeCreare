@@ -91,7 +91,10 @@ fun DialGrip(layout: PanelLayout, origin: Offset, area: IntSize, modifier: Modif
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Outlined.DragIndicator, null, tint = EtcColors.Muted, modifier = Modifier.size(24.dp))
+        // Its own ground, so that it shows on light artwork.
+        Box(Modifier.size(32.dp).background(EtcColors.Panel2, CircleShape).border(1.dp, EtcColors.Soft, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.DragIndicator, null, tint = EtcColors.Text, modifier = Modifier.size(20.dp))
+        }
     }
 }
 

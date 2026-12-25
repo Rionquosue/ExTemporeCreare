@@ -25,7 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Export Slices",
             [],
             None,
-            "{} → {slices: [{id, name, rectPx: {x, y, width, height}, aspectRatio: {x, y}, format, scale, exportProfileRef, visible}…] (in order), grid: {visible, snapEnabled, spacingPx}, contentBounds: {x, y, width, height} | null (the visible art an export draws, effects included; null: nothing to export)}",
+            "{} → {slices: [{id, name, rectPx: {x, y, width, height}, aspectRatio: {x, y}, format, scale, exportProfileRef, visible}…] (in order), grid: {visible, snapEnabled, spacingPx}, contentBounds: {x, y, width, height} | null (the visible art an export draws, effects included, painted areas by their paint; null: nothing to export)}",
             has_doc,
             list
         ),
@@ -176,7 +176,7 @@ fn new_id(list: &[Value]) -> String {
 fn list(s: &mut Session, _p: &Value) -> Result<Value> {
     let doc = &s.doc()?.doc;
     let mut e = export_data(doc);
-    let bounds = vectorcraft_render::encode::art_bounds(doc).map(|r| json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() }));
+    let bounds = vectorcraft_render::encode::art_bounds(&super::rasterpaint::cut_to_paint(doc)).map(|r| json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() }));
     e.insert("contentBounds".into(), bounds.unwrap_or(Value::Null));
     Ok(Value::Object(e))
 }

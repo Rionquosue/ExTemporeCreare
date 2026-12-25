@@ -56,7 +56,7 @@ fun TextureLibraryPanel(library: TextureLibrary, expanded: Boolean, onToggle: ()
     FloatingPanel("Texture library", Icons.Outlined.Texture, textures.size, expanded, onToggle, 260.dp, modifier, headerModifier) {
         if (textures.isEmpty()) {
             Box(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-                SettingNote("No textures yet: add images to tools/Libraries/textures.")
+                SettingNote("No textures yet.")
             }
             return@FloatingPanel
         }
@@ -74,7 +74,7 @@ fun TextureLibraryPanel(library: TextureLibrary, expanded: Boolean, onToggle: ()
                             ) {
                                 previews[t.asset]?.let { Image(it.asImageBitmap(), t.name, Modifier.fillMaxWidth().aspectRatio(1f), contentScale = ContentScale.Crop) }
                             }
-                            Text(t.name, color = EtcColors.Text, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                            Text(t.name, color = EtcColors.Text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
                         }
                     }
                     repeat(COLUMNS - row.size) { Box(Modifier.weight(1f)) }

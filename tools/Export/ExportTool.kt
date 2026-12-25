@@ -49,6 +49,9 @@ class ExportTool(store: ToolSettingsStore) : EngineTool<NoToolSettings>(NAME, st
     /** What the drag in progress does: its grip, the slice it edits (`null`: a new slice), and where it was last. */
     private var drag: Triple<DragBox.Grip, String?, Pair<Double, Double>>? = null
 
+    /** Where the slice being drawn was begun, or `null` when an existing box is edited. */
+    private var drawnFrom: Pair<Double, Double>? = null
+
     override fun engineToolId(): String = "hand"
 
     override fun activate(engine: EngineBridge, viewJson: String): ToolResult {
@@ -65,7 +68,7 @@ class ExportTool(store: ToolSettingsStore) : EngineTool<NoToolSettings>(NAME, st
     override fun pointer(engine: EngineBridge, event: ToolPointer, viewJson: String): ToolResult = when (event.kind) {
         ToolPointer.Kind.DOWN -> press(event, viewJson)
         ToolPointer.Kind.DRAG -> dragTo(event)
-        ToolPointer.Kind.UP -> dragTo(event).error?.let { ToolResult.failed(it) } ?: release(engine)
+        ToolPointer.Kind.UP -> dragTo(event).error?.let { ToolResult.failed(it) } ?: release(engine, event, viewJson)
         ToolPointer.Kind.MOVE -> ToolResult.NONE
     }
 
@@ -133,6 +136,7 @@ class ExportTool(store: ToolSettingsStore) : EngineTool<NoToolSettings>(NAME, st
     private fun press(event: ToolPointer, viewJson: String): ToolResult {
         val reach = DragBox.reach(REACH_PX, viewJson)
         val at = event.x to event.y
+        drawnFrom = null
         val chosen = selected()?.let { s -> s.box().gripAt(event.x, event.y, reach)?.let { s to it } }
             ?: slices.slices.lastOrNull { it.visible && it.box().contains(event.x, event.y) }?.let { it to DragBox.Grip.INSIDE }
         if (chosen != null) {
@@ -150,6 +154,7 @@ class ExportTool(store: ToolSettingsStore) : EngineTool<NoToolSettings>(NAME, st
         }
         editing = DragBox(event.x, event.y, event.x + DragBox.MIN, event.y + DragBox.MIN)
         drag = Triple(DragBox.Grip.BOTTOM_RIGHT, null, at)
+        drawnFrom = at
         return ToolResult.NONE
     }
 
@@ -163,12 +168,14 @@ class ExportTool(store: ToolSettingsStore) : EngineTool<NoToolSettings>(NAME, st
         return ToolResult.NONE
     }
 
-    /** End the drag: create the drawn slice, or store the edited one, as one undo step. */
-    private fun release(engine: EngineBridge): ToolResult {
+    /** End the drag at [event]: create the drawn slice (a tap draws none), or store the edited one, as one undo step. */
+    private fun release(engine: EngineBridge, event: ToolPointer, viewJson: String): ToolResult {
         val (_, id, _) = drag ?: return ToolResult.NONE
         val box = editing ?: return ToolResult.NONE
         drag = null
         editing = null
+        val tap = DragBox.reach(TAP_PX, viewJson)
+        if (drawnFrom?.let { (x, y) -> kotlin.math.abs(event.x - x) < tap && kotlin.math.abs(event.y - y) < tap } == true) return ToolResult.NONE
         return attempt {
             if (id == null) {
                 selectedId = ExportSliceCommands.add(engine, box)
@@ -213,6 +220,9 @@ class ExportTool(store: ToolSettingsStore) : EngineTool<NoToolSettings>(NAME, st
 
         /** How near an edge or corner a press grips it, in screen pixels. */
         const val REACH_PX = 24.0
+
+        /** A press that moves less than this is a tap, in screen pixels. */
+        const val TAP_PX = 16.0
     }
 }
 
@@ -237,9 +247,9 @@ class ExportTool(store: ToolSettingsStore) : EngineTool<NoToolSettings>(NAME, st
 // - setOutput(engine, id, fields): name, format, scale, profile, visibility.
 // - duplicate(engine, id), delete(engine, id): copy or remove a slice.
 // - setGrid(engine, grid): the export grid.
-// - press(event, viewJson), dragTo(event), release(engine): the drag.
+// - press(event, viewJson), dragTo(event), release(engine, event, viewJson): the drag. drawnFrom: where a new slice was begun.
 // - selected(): the selected slice.
 // - change(engine, id, fields): update a slice and read again.
 // - rectFields(box): a region as slice fields.
 // - attempt(block): run, turning failures into errors.
-// - NAME: "Export". REACH_PX: grip reach, 24 screen px.
+// - NAME: "Export". REACH_PX: grip reach, 24 screen px. TAP_PX: a shorter press is a tap, 16 screen px.

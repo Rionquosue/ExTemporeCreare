@@ -264,9 +264,9 @@ impl Stroke {
                 (Some(t), Some(a)) if t > a => t - a,
                 _ => DEFAULT_SAMPLE_MS,
             };
-            // The first sample starts no earlier than the sheet; the others keep the hand's own timing.
+            // The first sample starts no earlier than the sheet (or `idle` past it); the others keep the hand's own timing.
             let start = self.wet.as_ref()?.sheet.time;
-            let time = self.wet_time.map_or(s.time.unwrap_or(start).max(start), |t| t + dt);
+            let time = self.wet_time.map_or(self.idle.map_or(s.time.unwrap_or(start).max(start), |ms| start + ms), |t| t + dt);
             if let Some(prev) = self.smooth {
                 let delta = at - prev;
                 let step = delta.hypot() / self.size_scale;

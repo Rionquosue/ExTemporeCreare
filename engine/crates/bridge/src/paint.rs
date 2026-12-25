@@ -1,13 +1,14 @@
 //! The Brush tool's live strokes: raster painting into a splotch while the pen moves
-//! (`vectorcraft_engine::cmd::rasterpaint`). The stroke lives in the session's [`Bridge`] from the
-//! pen going down ([`begin`]) to its release ([`end`]); meanwhile [`add`] paints the points the pen
+//! (`vectorcraft_engine::cmd::rasterpaint`). The stroke lives beside the session, under
+//! its own lock ([`sessions::with_stroke`]), from the pen going down ([`begin`]) to its release
+//! ([`end`]), so the session answers other calls while it is painted; meanwhile [`add`] paints the points the pen
 //! reached and [`pixels`] hands the app the stroke's layer to draw over the canvas. The splotch's
 //! decoded pixels are kept after a stroke, so the next stroke on it starts at once.
 
 use serde_json::{Value, json};
 use vectorcraft_engine::cmd::rasterpaint::{self, Stroke};
 
-use crate::calls::guarded;
+use crate::calls::{guarded, guarded_stroke};
 use crate::sessions::{self, Bridge};
 
 /// The splotch area and size of a stroke as JSON.
@@ -17,27 +18,31 @@ fn frame_json(stroke: &Stroke) -> Value {
 }
 
 /// The pen went down: get the stroke and its splotch ready (`params` as `paint.stroke` takes them,
-/// without `points`; the points come through [`add`]) → `{"x", "y", "width", "height" (the
+/// without `points`, which come through [`add`]; with `"idle"`, the ms since the last stroke was
+/// kept, its wet ink moves on by them instead of by the samples' clock) → `{"x", "y", "width", "height" (the
 /// splotch's document area), "pixelsWide", "pixelsHigh", "splotch": id | null (new)}`. A stroke
 /// left from before is dropped.
 pub fn begin(handle: i64, params: &str) -> String {
-    guarded(handle, |b: &mut Bridge| {
+    sessions::with_stroke(handle, |live| *live = None);
+    let mut begun = None;
+    let answer = guarded(handle, |b: &mut Bridge| {
         let p: Value = serde_json::from_str(params).map_err(|e| format!("params: {e}"))?;
-        b.stroke = None;
         let stroke = rasterpaint::begin(&b.session, &p, b.splotch_cache.as_ref()).map_err(|e| e.to_string())?;
         let frame = frame_json(&stroke);
-        b.stroke = Some(stroke);
+        begun = Some(stroke);
         Ok(frame)
-    })
+    });
+    sessions::with_stroke(handle, |live| *live = begun);
+    answer
 }
 
 /// Paint the stroke on to `points` (`[[x, y, pressure?]…]`, document points) → `{"painted": [x,
 /// y, width, height] | null}`, the splotch pixels this call painted.
 pub fn add(handle: i64, points: &str) -> String {
-    guarded(handle, |b: &mut Bridge| {
+    guarded_stroke(handle, |live| {
         let v: Value = serde_json::from_str(points).map_err(|e| format!("points: {e}"))?;
         let pts = rasterpaint::points_of(&v, "paint").map_err(|e| e.to_string())?;
-        let stroke = b.stroke.as_mut().ok_or("no stroke is being painted")?;
+        let stroke = live.as_mut().ok_or("no stroke is being painted")?;
         Ok(json!({ "painted": stroke.add(&pts) }))
     })
 }
@@ -46,7 +51,7 @@ pub fn add(handle: i64, points: &str) -> String {
 /// top to bottom (an Android `ARGB_8888` bitmap's layout). `None`: no session or no stroke.
 pub fn pixels(handle: i64, x: u32, y: u32, width: u32, height: u32) -> Option<Vec<u8>> {
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        sessions::with(handle, |b| b.stroke.as_ref().map(|s| s.layer_pixels(x, y, width, height))).flatten()
+        sessions::with_stroke(handle, |live| live.as_ref().map(|s| s.layer_pixels(x, y, width, height))).flatten()
     }));
     run.ok().flatten()
 }
@@ -54,8 +59,9 @@ pub fn pixels(handle: i64, x: u32, y: u32, width: u32, height: u32) -> Option<Ve
 /// The pen was released: lay the stroke over its splotch and keep it in the document, one undo
 /// step → `{"id", "created", "width", "height"}`.
 pub fn end(handle: i64) -> String {
+    let live = sessions::with_stroke(handle, Option::take).flatten();
     guarded(handle, |b: &mut Bridge| {
-        let stroke = b.stroke.take().ok_or("no stroke is being painted")?;
+        let stroke = live.ok_or("no stroke is being painted")?;
         let (answer, decoded) = stroke.finish(&mut b.session).map_err(|e| e.to_string())?;
         b.splotch_cache = Some(decoded);
         Ok(answer)
@@ -66,8 +72,8 @@ pub fn end(handle: i64) -> String {
 /// held still or after release while it dries → `{"painted": [x, y, width, height] | null (the
 /// splotch pixels it changed), "dry": bool}`.
 pub fn step(handle: i64, ms: f64) -> String {
-    guarded(handle, |b: &mut Bridge| {
-        let stroke = b.stroke.as_mut().ok_or("no stroke is being painted")?;
+    guarded_stroke(handle, |live| {
+        let stroke = live.as_mut().ok_or("no stroke is being painted")?;
         let painted = stroke.tick(if ms.is_finite() { ms.clamp(0.0, 1000.0) } else { 0.0 });
         Ok(json!({ "painted": painted, "dry": stroke.is_dry() }))
     })
@@ -75,8 +81,8 @@ pub fn step(handle: i64, ms: f64) -> String {
 
 /// Drop the stroke being painted, changing nothing → `true`.
 pub fn cancel(handle: i64) -> String {
-    guarded(handle, |b: &mut Bridge| {
-        b.stroke = None;
+    guarded_stroke(handle, |live| {
+        *live = None;
         Ok(Value::Bool(true))
     })
 }

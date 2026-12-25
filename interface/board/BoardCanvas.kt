@@ -82,14 +82,15 @@ fun BoardCanvas(
                     else -> current?.let { id -> imageHandle(board, id, cam0, w, h, start, handle, ring) } ?: hit?.let { Mode.Move(it) } ?: Mode.Pan
                 }
                 var last = start
-                var travel = 0.0
                 var moved = false
                 var held = false
                 var navigating = false
                 var prev: PointerEvent? = null
                 while (true) {
                     val event = if (!moved && !navigating && !held && hit != null && crop == null) {
-                        withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { awaitPointerEvent() }
+                        // From the touch, not from the last event: a resting pen or finger reports small moves.
+                        val left = viewConfiguration.longPressTimeoutMillis - ((prev?.changes?.first()?.uptimeMillis ?: down.uptimeMillis) - down.uptimeMillis)
+                        if (left > 0) withTimeoutOrNull(left) { awaitPointerEvent() } else null
                     } else {
                         awaitPointerEvent()
                     }
@@ -115,8 +116,7 @@ fun BoardCanvas(
                     } else if (!navigating && !held) {
                         val pos = event.changes.first { it.pressed }.position
                         val now = BoardPoint(pos.x.toDouble(), pos.y.toDouble())
-                        travel += (now - last).length()
-                        if (travel > viewConfiguration.touchSlop) moved = true
+                        if ((now - start).length() > viewConfiguration.touchSlop) moved = true
                         if (moved) {
                             val cam = board.camera()
                             val dBoard = cam.toBoard(now, w, h) - cam.toBoard(last, w, h)
@@ -286,7 +286,7 @@ private fun DrawScope.drawPlaceholder(text: TextMeasurer, place: ImagePlace, cam
         drawRect(EtcColors.Panel2, topLeft, Size(pw, ph))
         drawRect(EtcColors.Muted, topLeft, Size(pw, ph), style = Stroke(2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))))
         if (label.isNotEmpty() && pw > 24f && ph > 24f) {
-            drawText(text, label, topLeft + Offset(8f, 8f), TextStyle(color = EtcColors.Text, fontSize = 11.sp), overflow = TextOverflow.Ellipsis, size = Size(pw - 16f, ph - 16f))
+            drawText(text, label, topLeft + Offset(8f, 8f), TextStyle(color = EtcColors.Text, fontSize = 12.sp), overflow = TextOverflow.Ellipsis, size = Size(pw - 16f, ph - 16f))
         }
     }
 }

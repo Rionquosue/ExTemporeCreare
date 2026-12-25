@@ -36,6 +36,7 @@ import com.extemporecreare.app.components.documents.CustomPaper
 import com.extemporecreare.app.components.documents.PaperStocks
 import com.extemporecreare.app.components.engine.EngineBridge
 import com.extemporecreare.app.components.tools.EngineAnswer
+import com.extemporecreare.app.ui.common.MenuOption
 import com.extemporecreare.app.ui.theme.EtcColors
 import com.extemporecreare.app.ui.tools.SettingButton
 import com.extemporecreare.app.ui.tools.SettingSlider
@@ -60,16 +61,16 @@ fun PaperPicker(
         trigger(custom?.name ?: PaperStocks.backgrounds[paper] ?: "Blank") { open = true }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for ((key, label) in PaperStocks.backgrounds) {
-                DropdownMenuItem(text = { Text(label) }, onClick = { open = false; select(key, null) })
+                MenuOption(label, custom == null && key == paper) { open = false; select(key, null) }
             }
             val own = remember(open) { CustomPaper.saved(context) }
             if (own.isNotEmpty()) HorizontalDivider()
             for (type in own) {
-                DropdownMenuItem(text = { Text(type.name) }, onClick = { open = false; select(type.paper, type) })
+                MenuOption(type.name, type == custom) { open = false; select(type.paper, type) }
             }
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text("Custom paper type") },
+                text = { Text("Custom paper type…") },
                 leadingIcon = { Icon(Icons.Outlined.Add, null) },
                 onClick = { open = false; creating = true },
             )
@@ -110,16 +111,16 @@ private fun PaperCreator(base: String, engine: EngineBridge, onCancel: () -> Uni
                 SettingButton("Based on · ${PaperStocks.papers[made.paper]}", { sheets = true })
                 DropdownMenu(expanded = sheets, onDismissRequest = { sheets = false }) {
                     for ((key, label) in PaperStocks.papers) {
-                        DropdownMenuItem(text = { Text(label) }, onClick = { sheets = false; made = made.copy(paper = key, ink = inkOf(key)) })
+                        MenuOption(label, key == made.paper) { sheets = false; made = made.copy(paper = key, ink = inkOf(key)) }
                     }
                 }
             }
             for ((key, label) in CustomPaper.KEYS) {
                 SettingSlider(label, made.ink[key] ?: 0.0, 0.0, 100.0, "%", { made = made.copy(ink = made.ink + (key to it)) }, whole = true)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                SettingButton("Cancel", onCancel)
-                SettingButton("Save", { onSave(made.copy(name = made.name.trim())) }, primary = true, enabled = made.name.isNotBlank())
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                BigButton("Cancel", false, true, Modifier.weight(1f), onCancel)
+                BigButton("Save", true, made.name.isNotBlank(), Modifier.weight(1f)) { onSave(made.copy(name = made.name.trim())) }
             }
         }
     }

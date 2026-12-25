@@ -45,13 +45,15 @@ Values are taken from the mockup’s root palette; local component overrides may
 | Subtle divider | `--line-soft` | `#2A3644` |
 | Primary text | `--text` | `#F1EEE9` |
 | Secondary text | `--muted` | `#A4AEB7` |
-| Subdued text | `--soft` | `#778492` |
+| Subdued text, field outlines | `--soft` | `#8997A5` (the mockup’s `#778492` is too faint to read on panels) |
 | Active / primary accent | `--gold` | `#EFC98C` |
 | Secondary gold | `--gold2` | `#DBA767` |
 | Positive status accent | `--teal` | `#83C5BB` |
 | Demonstration paper | `--paper` | `#E7DDC6` |
 
 The paper colour is demonstration artwork styling, not a forced background for every document. Transparency and user-selected backgrounds remain supported.
+
+Text contrasts with what is behind it by at least 4.5:1. Interface text is 12 sp or larger. A control responds over at least 44 × 44 dp, however small its picture.
 
 ### 3.2 Typography, icons and surfaces
 
@@ -76,7 +78,7 @@ Blur and transparency MUST NOT make labels unreadable over artwork. Use an opaqu
 | Component | Default location / presentation | Behaviour |
 | --- | --- | --- |
 | Artwork canvas | Central, largest available area | Finite artboard or infinite drawing surface |
-| Essential actions | Compact top bar | Menu at far left; Save, Undo and Redo as labelled pills beside it, then round switches for the greyscale view (a contrast circle) and the horizontal mirror |
+| Essential actions | Compact top bar | Menu at far left; Save, Undo and Redo as labelled pills beside it, Undo and Redo greyed when there is no such step, then round switches for the greyscale view (a contrast circle) and the horizontal mirror |
 | Branding | Opening splash only | None in the editor: functionality first |
 | Rotary tool dial | Cropped into the lower-left corner | Rotation selects the tool beneath a fixed active sight |
 | Tool readout | Immediately beside the dial | Active tool name, relevant value and quick adjustment |
@@ -89,7 +91,7 @@ Blur and transparency MUST NOT make labels unreadable over artwork. Use an opaqu
 
 Do not require a permanent full-height sidebar. Do not restore the obsolete separate layer inspector or a permanent zoom strip; zoom commands remain available through the menu and supported navigation inputs.
 
-The desktop mockup’s top bar is approximately 51 px high. The Layers panel is approximately 368 px wide, reducing at narrower widths. These are starting proportions, subject to touch readability.
+The desktop mockup’s top bar is approximately 51 px high. The Layers panel is 400 dp wide (368 px in the mockup), so that its controls are 44 dp wide. These are starting proportions, subject to touch readability.
 
 The main menu uses the categories familiar from Photoshop and Clip Studio Paint:
 
@@ -155,6 +157,12 @@ The Infinite tab has only PPI / DPI, Colour space and Background. The window ope
 - Inactive positions remain muted beneath the frosted ring; the active position stays sharp and highlighted.
 - The dial is partially clipped by the workspace edge by design. Its active sight, central colour control and tool settings MUST remain reachable.
 - Dragging the ring rotates tools. Mouse-wheel and keyboard stepping may supplement this interaction.
+- The colour workspace and settings opened near the dial stay wholly in the workspace; the colour workspace opens beside the dial when it does not fit above it.
+- Undocked, the settings and the colour workspace never cover each other: without room beside the dial, the settings stand at the dial's side of the workspace and the colour workspace at the other. The dial's stepping buttons stay clear of a panel docked in the far corner.
+- Docked as a toolbar, the dial's readout has its own ground and sits beside a panel docked in the same corner; its settings and the colour workspace are never taller than the room beyond the toolbar, stand side by side when both are open, and leave the readout free.
+- A number typed into a field applies when anything else is touched or Done is pressed; an emptied field goes back to its value.
+- In a low workspace the Reference board's view gets lower, so that Layers above it keeps 240 dp.
+- The dial keeps its full size when the workspace is smaller; its grip has its own ground, so that it shows on light artwork.
 - Repositioning uses the dial grip; ring rotation, colour input and node dragging must not conflict.
 
 The current inventory is **Brush, Marker, Pencil, Pen, Eraser, Fill, Selection, Shapes, Move, Crop and Export**. This inventory does not imply that all tools are functional in the HTML prototype. Slot spacing must accommodate the actual inventory; do not hard-code an eight-slot geometry.
@@ -199,7 +207,7 @@ The creation row contains **Vector, Raster, Filter and Texture**. The footer pro
 
 ### 7.2 Blend modes and modifiers
 
-The mockup lists Normal, Multiply, Screen, Overlay, Soft Light, Hard Light, Color Dodge, Color Burn, Darken, Lighten, Difference, Hue, Saturation, Color and Luminosity.
+The modes, in their groups: Normal; Darken, Multiply, Color Burn; Lighten, Screen, Color Dodge; Overlay, Soft Light, Hard Light; Difference; Hue, Saturation, Color, Luminosity. As in every dropdown, the current choice is ticked.
 
 Its modifier menu lists Stroke, Bevel & Emboss, Color Overlay, Gradient Overlay, Drop Shadow and Outer Glow. These are the current UI inventory, not a complete engine capability specification. Unsupported operations must not silently behave like a different operation.
 

@@ -11,6 +11,7 @@ import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -19,27 +20,28 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.ComposeView
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
 import com.extemporecreare.app.components.documents.DocumentSettings
 import com.extemporecreare.app.components.documents.RecentFiles
 import com.extemporecreare.app.ui.common.UnsavedDialog
 import com.extemporecreare.app.ui.document.NewDocumentDialog
 import com.extemporecreare.app.ui.editor.EditorRequests
-import com.extemporecreare.app.ui.panels.BoardActions
 import com.extemporecreare.app.ui.editor.EditorScreen
 import com.extemporecreare.app.ui.editor.EditorState
+import com.extemporecreare.app.ui.panels.BoardActions
 import com.extemporecreare.app.ui.settings.SettingsActions
 import com.extemporecreare.app.ui.settings.SettingsScreen
 import com.extemporecreare.app.ui.settings.SettingsView
 import com.extemporecreare.app.ui.splash.SplashActions
 import com.extemporecreare.app.ui.splash.SplashScreen
 import com.extemporecreare.app.ui.theme.EtcColors
+import com.extemporecreare.app.ui.theme.EtcScheme
 import kotlin.math.roundToInt
 
 /**
@@ -94,7 +96,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         state = EditorState(applicationContext)
-        state.askSaveAs = { saveAs.launch("Untitled.etc") }
+        state.askSaveAs = { saveAs.launch(state.fileName()) }
         state.start()
         val requests = EditorRequests(
             newDocument = { dialog = DialogShown.NEW_DOCUMENT },
@@ -159,7 +161,7 @@ class MainActivity : ComponentActivity() {
             override fun dispatchConfigurationChanged(newConfig: Configuration) =
                 super.dispatchConfigurationChanged(Configuration(newConfig).apply { densityDpi = (densityDpi * scale).roundToInt() })
         }
-        frame.addView(ComposeView(sized).apply { setContent { content() } })
+        frame.addView(ComposeView(sized).apply { setContent { MaterialTheme(EtcScheme) { content() } } })
         setContentView(frame)
     }
 

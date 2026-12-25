@@ -73,7 +73,7 @@ fun ColorWorkspace(primary: String?, alternate: String?, library: ColorLibrary, 
         }
         SettingChoice("Editing", listOf("primary" to "Primary", "alternate" to "Alternate"), target) { target = it }
         ColorPicker(current, 0.01f, set)
-        Text("Swatches", color = EtcColors.Muted, fontSize = 11.sp)
+        Text("Swatches", color = EtcColors.Muted, fontSize = 12.sp)
         val swatches = remember(libraryVersion) { library.swatches() }
         ChipRow(swatches, onTap = set, onLongPress = { library.removeSwatch(it); libraryVersion++ }) {
             Box(
@@ -82,7 +82,7 @@ fun ColorWorkspace(primary: String?, alternate: String?, library: ColorLibrary, 
                 contentAlignment = Alignment.Center,
             ) { Text("+", color = EtcColors.Text, fontSize = 14.sp) }
         }
-        Text("Recent", color = EtcColors.Muted, fontSize = 11.sp)
+        Text("Recent", color = EtcColors.Muted, fontSize = 12.sp)
         ChipRow(remember(current, libraryVersion) { library.history() }, onTap = set, onLongPress = {}) {}
         MixingPad(primary, alternate) { onSet("primary", it) }
     }

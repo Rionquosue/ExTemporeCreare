@@ -645,9 +645,13 @@ impl DocState {
     fn target_parent_for(&self, for_path: bool) -> Result<Option<NodeId>> {
         match self.insertion_parent_for(for_path) {
             Some(p) if !self.doc.is_editable(p) => Err(EngineError::Other("the target layer is locked or hidden".into())),
-            Some(p) if self.doc.node(p).is_some_and(holds_no_art) => Err(EngineError::Other("folders, texture layers and filter layers can't be drawn on: choose a vector or raster layer".into())),
+            Some(p) if self.doc.node(p).is_some_and(holds_no_art) => Err(EngineError::Other(NO_ART_HERE.into())),
             parent => Ok(parent),
         }
+    }
+    /// Why the current row can't be drawn on, when it is a folder, a texture or a filter layer.
+    pub fn refuses_art(&self) -> Option<&'static str> {
+        self.insertion_parent_for(false).filter(|p| self.doc.node(*p).is_some_and(holds_no_art)).map(|_| NO_ART_HERE)
     }
     /// The highlighted Layers panel rows that still exist (ids are reused after undo, so a
     /// remembered row must still be in the document).
@@ -660,6 +664,8 @@ impl DocState {
         self.mask_view.filter(|id| self.doc.mask_edit.is_some_and(|m| m.object == *id))
     }
 }
+
+const NO_ART_HERE: &str = "folders, texture layers and filter layers can't be drawn on: choose a vector or raster layer";
 
 /// A layer new art never goes into (`uistandards.md` §7.1): a folder, whose rows are layers, or a
 /// texture or filter layer, which holds only its own texture or none.

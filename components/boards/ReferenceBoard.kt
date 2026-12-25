@@ -2,6 +2,7 @@ package com.extemporecreare.app.components.boards
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -100,6 +101,12 @@ class ReferenceBoard(private val context: Context) {
         modified = kept.optBoolean("modified")
         pictures.clear()
         readLinks(files.links(uri ?: Uri.EMPTY, board))
+        // Access to its file is gone (a board saved before access was kept, or a file deleted): an unsaved board, so Save asks where.
+        if (uri != null && !canWrite(uri!!)) {
+            uri = null
+            fileName = null
+            modified = true
+        }
         return true
     }
 
@@ -117,8 +124,20 @@ class ReferenceBoard(private val context: Context) {
         modified = true
     }
 
+    /** Keep the app's permission to read and write the board's [file] across restarts. */
+    private fun keepAccess(file: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(file, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+    }
+
+    /** Whether the app may write to [file]. */
+    private fun canWrite(file: Uri): Boolean =
+        context.checkCallingOrSelfUriPermission(file, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED
+
     /** Open the `.etcr` at [file] → an error message, or null. */
     fun open(file: Uri): String? {
+        keepAccess(file)
         val answer = EngineAnswer(files.open(file))
         val ok = answer.okObject ?: return answer.error ?: "can't open the board"
         board = ok.getJSONObject("board")
@@ -134,6 +153,7 @@ class ReferenceBoard(private val context: Context) {
 
     /** Save the board to [file] (its own, or a new one) → an error message, or null. */
     fun save(file: Uri): String? {
+        keepAccess(file)
         val answer = EngineAnswer(files.save(file, board))
         val ok = answer.okObject ?: return answer.error ?: "can't save the board"
         uri = Uri.parse(ok.optString("uri", file.toString()))
@@ -148,7 +168,7 @@ class ReferenceBoard(private val context: Context) {
     fun addImage(file: Uri): String? {
         runCatching { context.contentResolver.takePersistableUriPermission(file, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(file)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return "can't read the image"
+        (context.contentResolver.openInputStream(file) ?: return "can't read the image").use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return "that file isn't an image the board can show"
         val cam = camera()
         val (cx, cy, zoom) = Triple(cam.x, cam.y, cam.zoom)
@@ -355,7 +375,7 @@ class ReferenceBoard(private val context: Context) {
 // - found, pictures: images found (id → URI) and decoded pictures.
 // - images(), isMissing(id), camera(), setCamera(camera): read it; the camera has centre, zoom and rotation.
 // - prefs, PREFS, CURRENT, CAMERA: app-local recovery state and its keys.
-// - newBoard(), open(file), save(file), saveIfChanged(): the board's file.
+// - newBoard(), open(file), save(file), saveIfChanged(): the board's file. keepAccess(file), canWrite(file): permission to it across restarts.
 // - checkpoint(), restore(), recoverCamera(): recovery of unsaved board state and camera.
 // - addImage(file), placeOf(id), cropOf(id), place(id, place), move(id, dx, dy), scale(id, factor), rotate(id, degrees),
 //   flip(id, horizontal), setCrop(id, crop), toFront(id), remove(id), relink(id, file): read and edit images.

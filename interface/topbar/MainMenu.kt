@@ -1,5 +1,7 @@
 package com.extemporecreare.app.ui.topbar
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,7 +47,7 @@ private val ROW = 48.dp
 
 /**
  * The main menu (`uistandards.md` §4): a window popping up under the Menu button, its [categories]
- * on the left and the chosen one's entries on the right. It is as tall as the longest category
+ * on the left and the chosen one's entries on the right, each as wide as its longest text needs. It is as tall as the longest category
  * needs, so it stays the same size from one to the next. A tap outside or Back closes it.
  */
 @Composable
@@ -58,7 +60,7 @@ fun MainMenu(categories: List<MenuCategory>, onClose: () -> Unit) {
             Modifier.shadow(12.dp, shape).background(EtcColors.Panel, shape).border(1.dp, EtcColors.Line, shape)
                 .height(ROW * maxOf(categories.size, categories.maxOf { it.entries.size }) + 16.dp),
         ) {
-            Column(Modifier.width(132.dp).fillMaxHeight().padding(8.dp).selectableGroup()) {
+            Column(Modifier.widthIn(min = 132.dp).width(IntrinsicSize.Max).fillMaxHeight().padding(8.dp).selectableGroup()) {
                 categories.forEachIndexed { i, category ->
                     val on = i == chosen
                     MenuRow(
@@ -68,7 +70,7 @@ fun MainMenu(categories: List<MenuCategory>, onClose: () -> Unit) {
                 }
             }
             Box(Modifier.width(1.dp).fillMaxHeight().background(EtcColors.Line))
-            Column(Modifier.width(220.dp).padding(8.dp)) {
+            Column(Modifier.widthIn(min = 220.dp).width(IntrinsicSize.Max).padding(8.dp)) {
                 for (entry in categories[chosen].entries) {
                     MenuRow(entry.label, EtcColors.Text, Modifier.clickable(role = Role.Button) { onClose(); entry.action() })
                 }

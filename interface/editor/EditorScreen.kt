@@ -1,26 +1,29 @@
 package com.extemporecreare.app.ui.editor
 
-import com.extemporecreare.app.components.documents.CustomPaper
-import com.extemporecreare.app.components.debug.ProfileReceiver
-import com.extemporecreare.app.ui.document.PaperPicker
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.layout
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -28,30 +31,34 @@ import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import com.extemporecreare.app.ui.panels.BOARD_HEIGHT
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
-import com.extemporecreare.app.ui.dial.TOOLBAR_REACH
-import com.extemporecreare.app.ui.dial.DialToolbar
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.extemporecreare.app.components.debug.DebugMode
+import com.extemporecreare.app.components.debug.ProfileReceiver
+import com.extemporecreare.app.components.documents.CustomPaper
 import com.extemporecreare.app.components.tools.EngineAnswer
 import com.extemporecreare.app.tools.export.ExportTool
-import com.extemporecreare.app.components.debug.DebugMode
 import com.extemporecreare.app.ui.canvas.EditorCanvasView
 import com.extemporecreare.app.ui.color.ColorWorkspace
 import com.extemporecreare.app.ui.common.ConfirmDialog
@@ -62,15 +69,19 @@ import com.extemporecreare.app.ui.dial.DIAL_DIAMETER
 import com.extemporecreare.app.ui.dial.DialGrip
 import com.extemporecreare.app.ui.dial.DialSizeSlider
 import com.extemporecreare.app.ui.dial.DialStepper
+import com.extemporecreare.app.ui.dial.DialToolbar
 import com.extemporecreare.app.ui.dial.RotaryDial
+import com.extemporecreare.app.ui.dial.TOOLBAR_REACH
 import com.extemporecreare.app.ui.dial.ToolReadout
 import com.extemporecreare.app.ui.dial.setSize
 import com.extemporecreare.app.ui.dial.sizeOf
+import com.extemporecreare.app.ui.document.PaperPicker
+import com.extemporecreare.app.ui.panels.BoardActions
+import com.extemporecreare.app.ui.panels.LAYERS_WIDTH
 import com.extemporecreare.app.ui.panels.LayerCardActions
 import com.extemporecreare.app.ui.panels.LayersActions
 import com.extemporecreare.app.ui.panels.LayersPanel
 import com.extemporecreare.app.ui.panels.LayersViewState
-import com.extemporecreare.app.ui.panels.BoardActions
 import com.extemporecreare.app.ui.panels.MaskActions
 import com.extemporecreare.app.ui.panels.MaskContext
 import com.extemporecreare.app.ui.panels.ReferenceBoardPanel
@@ -84,6 +95,9 @@ import com.extemporecreare.app.ui.topbar.TopBar
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
+import com.extemporecreare.app.ui.common.FieldFocus
+import com.extemporecreare.app.ui.common.LocalFieldFocus
+import com.extemporecreare.app.ui.common.leavesFields
 
 /** What the editor asks of the activity: the system pickers. */
 class EditorRequests(val newDocument: () -> Unit, val saveAs: () -> Unit, val open: () -> Unit, val exportFolder: () -> Unit)
@@ -141,12 +155,14 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
             delay(1000)
         }
     }
-    Box(Modifier.fillMaxSize().background(EtcColors.Bg)) {
+    val fields = remember { FieldFocus() }
+    CompositionLocalProvider(LocalFieldFocus provides fields) { Box(Modifier.fillMaxSize().leavesFields(fields).background(EtcColors.Bg)) {
         AndroidView(
             factory = { EditorCanvasView(it, state) },
             update = { it.follow(state.revision, state.camera, state.greyscale) },
             modifier = Modifier.fillMaxSize().padding(top = BAR_HEIGHT),
         )
+        val (undo, redo) = remember(revision) { state.steps() }
         TopBar(
             menu = listOf(
                 MenuCategory("File", listOf(
@@ -178,13 +194,17 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                 )),
             ),
             onSave = { state.documentUri?.let { state.save(it) } ?: requests.saveAs() },
-            onUndo = { state.undo() },
-            onRedo = { state.redo() },
+            onUndo = { state.undo() }.takeIf { undo },
+            onRedo = { state.redo() }.takeIf { redo },
             onGreyscale = { state.greyscale = !state.greyscale },
             greyscale = state.greyscale,
             onMirror = { state.mirror() },
             mirrored = state.camera.flipped,
         )
+        // The docked panels' sizes: Layers keeps clear of the Reference board, the docked dial's readout of all.
+        val sizes = remember { mutableStateMapOf<String, IntSize>() }
+        val boardSize = sizes[PanelLayout.BOARD] ?: IntSize.Zero
+        val sized = { key: String -> Modifier.onSizeChanged { sizes[key] = it } }
         Box(
             Modifier.fillMaxSize().padding(top = BAR_HEIGHT).onGloballyPositioned {
                 workspaceOrigin = it.boundsInRoot().topLeft
@@ -192,15 +212,23 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
             },
         ) {
             if (!layout.focus) {
-                BoxWithConstraints(Modifier.fillMaxSize()) {
+                // Clear of the dial while it is docked at an edge as a toolbar.
+                val beside = layout.toolbarDock.let { d -> PaddingValues(if (d == "left") TOOLBAR_REACH else 0.dp, if (d == "top") TOOLBAR_REACH else 0.dp, if (d == "right") TOOLBAR_REACH else 0.dp, if (d == "bottom") TOOLBAR_REACH else 0.dp) }
+                BoxWithConstraints(Modifier.fillMaxSize().padding(beside)) {
+                    // Docked above the Reference board, Layers ends where the board begins.
+                    val above = mapOf("topEnd" to "bottomEnd", "topStart" to "bottomStart")[layout.places[PanelLayout.LAYERS]?.dock]
+                    val under = if (above != null && above == layout.places[PanelLayout.BOARD]?.dock) with(LocalDensity.current) { boardSize.height.toDp() } + PANEL_GAP else 0.dp
+                    val layersRoom = (maxHeight - PANEL_GAP * 2 - under).coerceAtLeast(LAYERS_LEAST)
+                    // In a low workspace the board's view gives way, so that both fit.
+                    val boardView = if (under > 0.dp && layout.layersOpen) (maxHeight - PANEL_GAP * 3 - LAYERS_LEAST - (if (state.boardSelected == null) 140.dp else 196.dp)).coerceIn(100.dp, BOARD_HEIGHT) else BOARD_HEIGHT
                     MovablePanel(PanelLayout.TEXTURES, layout) { header ->
-                        TextureLibraryPanel(state.textures, layout.texturesOpen, layout::toggleTextures, { state.insertTexture(it) }, headerModifier = header)
+                        TextureLibraryPanel(state.textures, layout.texturesOpen, layout::toggleTextures, { state.insertTexture(it) }, sized(PanelLayout.TEXTURES), header)
                     }
                     MovablePanel(PanelLayout.LAYERS, layout) { header ->
                         val export = state.activeTool as? ExportTool
-                        Box {
+                        Box(sized(PanelLayout.LAYERS)) {
                             if (export != null) {
-                                Column(Modifier.width(368.dp)) {
+                                Column(Modifier.width(LAYERS_WIDTH).heightIn(max = layersRoom)) {
                                     Box(
                                         header.fillMaxWidth().height(18.dp).background(EtcColors.Panel2, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
                                         contentAlignment = Alignment.Center,
@@ -211,12 +239,12 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                                 val stack = remember(revision) { JSONObject(state.engine.layers()).optJSONObject("ok") ?: JSONObject() }
                                 val rows = stack.optJSONArray("rows") ?: JSONArray()
                                 val masks = MaskContext(stack.optInt("selected"), if (stack.isNull("editingMask")) null else stack.optLong("editingMask"))
-                                LayersPanel(rows, masks, layout.layersOpen, layout::toggleLayers, layersActions(state, layout), layersView, headerModifier = header)
+                                LayersPanel(rows, masks, layout.layersOpen, layout::toggleLayers, layersActions(state, layout), layersView, Modifier.heightIn(max = layersRoom), header)
                             }
                         }
                     }
                     MovablePanel(PanelLayout.BOARD, layout) { header ->
-                        ReferenceBoardPanel(state.board, state.boardRevision, state.boardSelected, layout.boardOpen, layout::toggleBoard, board, headerModifier = header)
+                        ReferenceBoardPanel(state.board, state.boardRevision, state.boardSelected, layout.boardOpen, layout::toggleBoard, board, sized(PanelLayout.BOARD), header, boardView)
                     }
                 }
             }
@@ -255,13 +283,15 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
             if (dock == null) {
                 val dx = layout.dialX.dp
                 val dy = layout.dialY.dp
+                val besideDial = DIAL_CENTRE_X + DIAL_DIAMETER / 2 + 16.dp + dx
                 // The dial's centre sits on the workspace's bottom edge near its left, as in the mockup (its right for the left hand).
                 RotaryDial(
                     names = state.tools.map { it.name },
                     active = state.activeIndex,
                     onChoose = { state.chooseTool(it) },
                     onActiveTap = { state.settingsOpen = !state.settingsOpen },
-                    modifier = at(DIAL_CENTRE_X - DIAL_DIAMETER / 2 + dx, DIAL_DIAMETER / 2 + dy),
+                    // Its full size even when the workspace is smaller.
+                    modifier = at(DIAL_CENTRE_X - DIAL_DIAMETER / 2 + dx, DIAL_DIAMETER / 2 + dy).wrapContentSize(corner, unbounded = true),
                     mirrored = left,
                 )
                 // The inner disc: the size slider, the readout and the colour control.
@@ -271,14 +301,25 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                     at(52.dp + dx, (-18).dp + dy),
                 )
                 Box(at(120.dp + dx, (-30).dp + dy).size(1.dp, 132.dp).background(EtcColors.Line))
-                readout(at(134.dp + dx, (-96).dp + dy))
+                readout(at(134.dp + dx, (-84).dp + dy))
                 Box(at(134.dp + dx, (-20).dp + dy).size(60.dp), contentAlignment = Alignment.Center) {
                     colors(Modifier.requiredSize(76.dp).scale(60f / 76f))
                 }
                 DialGrip(layout, workspaceOrigin, workspaceSize, at((PanelLayout.GRIP_X_DP - 22).dp + dx, (22 - PanelLayout.GRIP_FROM_BOTTOM_DP).dp + dy))
-                DialStepper({ state.stepTool(-1) }, { state.stepTool(1) }, at(DIAL_CENTRE_X + DIAL_DIAMETER / 2 + 8.dp + dx, (-12).dp + dy))
-                if (state.colorWorkspaceOpen) workspace(at(16.dp + dx, (-420).dp + dy))
-                if (state.settingsOpen) settings(at(DIAL_CENTRE_X + DIAL_DIAMETER / 2 + 16.dp + dx, (-72).dp + dy))
+                val density = LocalDensity.current
+                val span = with(density) { workspaceSize.width.toDp() }
+                // The stepper stands above a panel docked in the far corner that it would lie on.
+                val farPanel = if (layout.focus) null else listOf(PanelLayout.TEXTURES, PanelLayout.LAYERS, PanelLayout.BOARD).firstOrNull { layout.places[it]?.dock == if (left) "bottomStart" else "bottomEnd" }
+                val far = with(density) { (farPanel?.let { sizes[it] } ?: IntSize.Zero).toSize().toDpSize() }
+                val stepX = DIAL_CENTRE_X + DIAL_DIAMETER / 2 + 8.dp + dx
+                val stepUp = if (farPanel != null && stepX + STEPPER_WIDTH > span - far.width - PANEL_GAP) far.height + PANEL_GAP else 0.dp
+                DialStepper({ state.stepTool(-1) }, { state.stepTool(1) }, at(stepX, (-12).dp + dy - stepUp))
+                // Without room beside the dial, the settings go to the workspace's near side and the colour workspace to its far side.
+                var settingsWidth by remember { mutableStateOf(340.dp) }
+                val settingsX = besideDial + if (state.colorWorkspaceOpen) 336.dp else 0.dp
+                val crowded = state.settingsOpen && settingsX + settingsWidth + PANEL_GAP > span
+                if (state.colorWorkspaceOpen) workspace(Modifier.nearDial(left, if (crowded) span else 16.dp + dx, (-420).dp + dy, if (crowded) span else besideDial))
+                if (state.settingsOpen) settings(Modifier.nearDial(left, if (crowded) PANEL_GAP else settingsX, (if (crowded) -420 else -72).dp + dy).onSizeChanged { settingsWidth = with(density) { it.width.toDp() } })
             } else {
                 // The dial docked as a toolbar: its readout, colour workspace and settings beside it.
                 val (bar, beside, above) = when (dock) {
@@ -307,9 +348,30 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                 val flat = dock == "top" || dock == "bottom"
                 val away = if (left) -1 else 1
                 val side = if (flat) 16.dp * away else 0.dp
-                readout(Modifier.align(beside).offset(inward.x + side, inward.y + (16 * along).dp))
-                if (state.settingsOpen) settings(Modifier.align(beside).offset(inward.x + side, inward.y + (72 * along).dp))
-                if (state.colorWorkspaceOpen) workspace(Modifier.align(above).offset(inward.x + if (flat) 240.dp * away else 0.dp, inward.y + if (flat) 0.dp else 16.dp))
+                // On its own ground, so that it shows on light artwork, and beside a panel docked in the same corner.
+                val inCorner = when (beside) {
+                    Alignment.BottomStart -> "bottomStart"
+                    Alignment.BottomEnd -> "bottomEnd"
+                    Alignment.TopStart -> "topStart"
+                    else -> "topEnd"
+                }
+                val density = LocalDensity.current
+                val into = if (inCorner.endsWith("End")) -1 else 1
+                val corners = if (layout.focus) null else listOf(PanelLayout.TEXTURES, PanelLayout.LAYERS, PanelLayout.BOARD).firstOrNull { layout.places[it]?.dock == inCorner }
+                val past = corners?.let { with(density) { (sizes[it] ?: IntSize.Zero).width.toDp() } + PANEL_GAP } ?: 0.dp
+                // The settings and the colour workspace, open together, stand side by side.
+                var settingsWidth by remember { mutableStateOf(0) }
+                var colorsWidth by remember { mutableStateOf(0) }
+                val pastColors = if (!flat && state.colorWorkspaceOpen) with(density) { colorsWidth.toDp() } + PANEL_GAP else 0.dp
+                val pastSettings = if (state.settingsOpen) with(density) { settingsWidth.toDp() } + PANEL_GAP else 224.dp
+                readout(
+                    Modifier.align(beside).offset(inward.x + side + past * into, inward.y + (16 * along).dp)
+                        .background(EtcColors.Panel, RoundedCornerShape(12.dp)).border(1.dp, EtcColors.Line, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+                // As tall as the workspace has room for beyond the toolbar and the readout.
+                val room = with(LocalDensity.current) { workspaceSize.height.toDp() } - (if (flat) TOOLBAR_REACH else 0.dp) - PANEL_GAP
+                if (state.settingsOpen) settings(Modifier.align(beside).offset(inward.x + side + pastColors * into, inward.y + (92 * along).dp).heightIn(max = (room - 92.dp).coerceAtLeast(120.dp)).onSizeChanged { settingsWidth = it.width })
+                if (state.colorWorkspaceOpen) workspace(Modifier.align(above).offset(inward.x + if (flat) (past + 16.dp + pastSettings) * away else 0.dp, inward.y + if (flat) 0.dp else 16.dp).heightIn(max = (room - if (flat) 16.dp else 108.dp).coerceAtLeast(120.dp)).onSizeChanged { colorsWidth = it.width })
             }
             if (state.debugOn) {
                 DebugOverlay(state.penReading, state.activeTool.name, state.camera.zoom, state.renderMs, Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
@@ -330,7 +392,7 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                 )
             }
             state.confirm?.let { c -> ConfirmDialog(c) { state.confirm = null } }
-            Column(Modifier.align(Alignment.BottomCenter).padding(bottom = if (layout.toolbarDock == "bottom") 24.dp + TOOLBAR_REACH else 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.align(Alignment.BottomCenter).padding(bottom = if (layout.toolbarDock == "bottom") 24.dp + TOOLBAR_REACH else 72.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 state.error?.let { text ->
                     Row(
                         Modifier.widthIn(max = 520.dp).background(EtcColors.Panel2, RoundedCornerShape(10.dp)).border(1.dp, EtcColors.Gold2, RoundedCornerShape(10.dp))
@@ -338,7 +400,7 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(text, color = EtcColors.Text, fontSize = 13.sp, modifier = Modifier.weight(1f, fill = false))
-                        Icon(Icons.Outlined.Close, "Dismiss", tint = EtcColors.Muted, modifier = Modifier.padding(start = 8.dp).size(36.dp).clickable { state.error = null }.padding(8.dp))
+                        Icon(Icons.Outlined.Close, "Dismiss", tint = EtcColors.Muted, modifier = Modifier.padding(start = 4.dp).size(44.dp).clickable { state.error = null }.padding(12.dp))
                     }
                 }
                 state.message?.let { text ->
@@ -355,7 +417,7 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                 }
             }
         }
-    }
+    } }
 }
 
 /** The Layers panel's actions on the document through engine commands. */
@@ -410,6 +472,33 @@ private fun layersActions(state: EditorState, layout: PanelLayout): LayersAction
     )
 }
 
+/** The space around a docked panel, as [MovablePanel] leaves it. */
+private val PANEL_GAP = 14.dp
+
+/** How wide the dial's two stepping buttons are. */
+private val STEPPER_WIDTH = 92.dp
+
+/** How tall Layers can be at least. */
+private val LAYERS_LEAST = 240.dp
+
+/**
+ * Places a window with its lower corner [x] in from the dial's side of the workspace (the right one
+ * when [left]-handed) and [y] from the bottom, moved as far as it needs to stay wholly in the
+ * workspace. A window too tall to fit above [y] goes to [beside] in from that side instead.
+ */
+private fun Modifier.nearDial(left: Boolean, x: Dp, y: Dp, beside: Dp = x): Modifier = layout { m, c ->
+    val gap = PANEL_GAP.roundToPx()
+    val p = m.measure(Constraints(maxWidth = (c.maxWidth - 2 * gap).coerceAtLeast(0), maxHeight = (c.maxHeight - 2 * gap).coerceAtLeast(0)))
+    val bottom = c.maxHeight + y.roundToPx()
+    val inward = (if (bottom - p.height < gap) beside else x).roundToPx()
+    layout(c.maxWidth, c.maxHeight) {
+        p.place(
+            (if (left) c.maxWidth - inward - p.width else inward).coerceIn(gap, (c.maxWidth - gap - p.width).coerceAtLeast(gap)),
+            (bottom - p.height).coerceIn(gap, (c.maxHeight - gap - p.height).coerceAtLeast(gap)),
+        )
+    }
+}
+
 /** The rotary dial's centre: this far from the workspace's left edge, on its bottom edge. */
 private val DIAL_CENTRE_X = 35.dp
 
@@ -428,4 +517,8 @@ private fun findCurrent(rows: JSONArray): JSONObject? {
 // - EditorScreen(state, requests, board): the editor workspace; board: the Reference board panel's actions. Registers the ADB section-timing hook (ProfileReceiver) while open.
 // - layersActions(state, layout): the Layers panel's engine commands (Texture opens the Texture library).
 // - findCurrent(rows): the current row.
+// - fields: leaves the number field being typed in when something else is touched (FieldFocus). sizes, sized(key): the panels' sizes; past: how far the docked dial's readout stands in beside the panel in its corner; pastColors, pastSettings: the settings and the colour workspace side by side.
+// - layersRoom, boardSize, boardView: how tall Layers may be above the Reference board, the board's size, and its view's height. LAYERS_LEAST: Layers' least height, 240 dp. PANEL_GAP: the space around a docked panel, 14 dp.
+// - span, crowded, settingsWidth: the workspace's width; whether the settings have no room beside the undocked dial; how wide they are. farPanel, stepX, stepUp, STEPPER_WIDTH: the dial's stepping buttons, kept off a panel docked in the far corner.
+// - nearDial(left, x, y, beside): places a window near the rotary dial, kept wholly in the workspace.
 // - DIAL_CENTRE_X: the rotary dial's centre from the left edge (the right one for the left hand), 35 dp (on the bottom edge).

@@ -1,5 +1,16 @@
 package com.extemporecreare.app.ui.tools
 
+import androidx.compose.material3.SliderState
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,13 +44,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.extemporecreare.app.ui.common.typedField
 import com.extemporecreare.app.ui.theme.EtcColors
 import java.util.Locale
 import kotlin.math.pow
@@ -67,6 +79,9 @@ fun ToolSettingsWindow(title: String, modifier: Modifier = Modifier, content: @C
 fun SettingNote(text: String, color: Color = EtcColors.Muted) {
     Text(text, color = color, fontSize = 12.sp)
 }
+
+/** The least width and height of anything tapped here (§13.2). */
+private val TARGET = 44.dp
 
 /** Numbers in tabular figures (§3.2). */
 private val Tabular = TextStyle(fontFeatureSettings = "tnum", fontSize = 12.sp, color = EtcColors.Text)
@@ -97,44 +112,55 @@ fun SettingSlider(
             Text(label, color = EtcColors.Muted, fontSize = 12.sp)
             Text("${formatNumber(value, if (whole) 0 else 1)} $unit", style = Tabular)
         }
+        val slide = remember { SliderState(toTrack(value)) }
+        slide.value = toTrack(value)
         Slider(
-            value = toTrack(value),
+            state = slide,
             onValueChange = { onChange(fromTrack(it)) },
+            modifier = Modifier.semantics { contentDescription = label; stateDescription = "${formatNumber(value, if (whole) 0 else 1)} $unit".trim() },
             colors = SliderDefaults.colors(thumbColor = EtcColors.Gold, activeTrackColor = EtcColors.Gold2, inactiveTrackColor = EtcColors.Line),
         )
     }
 }
 
-/** A labelled row of [options] (their labels), [selected] highlighted in gold, choosing one with [onSelect]. */
+/** A labelled row of [options] (their labels), wrapping when it is full, [selected] highlighted in gold, choosing one with [onSelect]. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun <T> SettingChoice(label: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column {
         Text(label, color = EtcColors.Muted, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((option, text) in options) {
                 val on = option == selected
                 Box(
-                    Modifier
-                        .background(if (on) EtcColors.Gold else EtcColors.Panel2, RoundedCornerShape(8.dp))
-                        .border(1.dp, if (on) EtcColors.Gold else EtcColors.Line, RoundedCornerShape(8.dp))
-                        .clickable { onSelect(option) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    Modifier.sizeIn(minWidth = TARGET, minHeight = TARGET).selectable(on, role = Role.RadioButton) { onSelect(option) },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(text, color = if (on) EtcColors.Bg else EtcColors.Text, fontSize = 12.sp)
+                    Box(
+                        Modifier
+                            .widthIn(min = TARGET)
+                            .background(if (on) EtcColors.Gold else EtcColors.Panel2, RoundedCornerShape(8.dp))
+                            .border(1.dp, if (on) EtcColors.Gold else EtcColors.Line, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(text, color = if (on) EtcColors.Bg else EtcColors.Text, fontSize = 12.sp)
+                    }
                 }
             }
         }
     }
 }
 
-/** A labelled switch. */
+/** A labelled switch: a tap anywhere on its row switches it. Without a visible [label], [name] says what it switches. */
 @Composable
-fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+fun SettingSwitch(label: String, checked: Boolean, modifier: Modifier = Modifier.fillMaxWidth(), name: String? = null, onChange: (Boolean) -> Unit) {
+    val spoken = if (name == null) Modifier else Modifier.semantics { contentDescription = name }
+    Row(modifier.heightIn(min = TARGET).toggleable(checked, role = Role.Switch, onValueChange = onChange).then(spoken), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = EtcColors.Text, fontSize = 12.sp)
         Switch(
             checked = checked,
-            onCheckedChange = onChange,
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(checkedThumbColor = EtcColors.Bg, checkedTrackColor = EtcColors.Gold, uncheckedTrackColor = EtcColors.Panel2),
         )
     }
@@ -145,28 +171,32 @@ fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) 
  * [onCommit] on Done or when the field loses focus, and only when it is a number.
  */
 @Composable
-fun SettingNumberField(label: String, value: Double, unit: String, onCommit: (Double) -> Unit, modifier: Modifier = Modifier.width(120.dp)) {
+fun SettingNumberField(label: String, value: Double, unit: String, onCommit: (Double) -> Unit, modifier: Modifier = Modifier.width((120 * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)).dp)) {
     var text by remember(value) { mutableStateOf(formatNumber(value)) }
-    fun commit() {
-        text.toDoubleOrNull()?.takeIf { it.isFinite() && it != value }?.let(onCommit)
+    val focus = LocalFocusManager.current
+    // A lambda: a reference to a local function counts as unchanged and would keep its first value.
+    val commit = {
+        // No number: back to the value it had.
+        val n = text.toDoubleOrNull()?.takeIf { it.isFinite() }
+        if (n == null) text = formatNumber(value) else if (n != value) onCommit(n)
     }
     OutlinedTextField(
         value = text,
         onValueChange = { text = it },
-        label = { Text(label, fontSize = 11.sp) },
-        suffix = { Text(unit, fontSize = 11.sp, color = EtcColors.Muted) },
+        label = { Text(label, fontSize = 12.sp) },
+        suffix = { Text(unit, fontSize = 12.sp, color = EtcColors.Muted) },
         singleLine = true,
         textStyle = Tabular,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { commit() }),
+        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = EtcColors.Gold,
-            unfocusedBorderColor = EtcColors.Line,
+            unfocusedBorderColor = EtcColors.Soft,
             focusedLabelColor = EtcColors.Gold,
             unfocusedLabelColor = EtcColors.Muted,
             cursorColor = EtcColors.Gold,
         ),
-        modifier = modifier.onFocusChanged { if (!it.isFocused) commit() },
+        modifier = modifier.typedField(commit),
     )
 }
 
@@ -174,28 +204,34 @@ fun SettingNumberField(label: String, value: Double, unit: String, onCommit: (Do
 @Composable
 fun SettingButton(text: String, onClick: () -> Unit, primary: Boolean = false, enabled: Boolean = true) {
     Box(
-        Modifier
-            .background(if (primary && enabled) EtcColors.Gold else EtcColors.Panel2, RoundedCornerShape(8.dp))
-            .border(1.dp, if (primary && enabled) EtcColors.Gold else EtcColors.Line, RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+        Modifier.sizeIn(minWidth = TARGET, minHeight = TARGET).clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         val color = when {
             !enabled -> EtcColors.Soft
             primary -> EtcColors.Bg
             else -> EtcColors.Text
         }
-        Text(text, color = color, fontSize = 12.sp)
+        Text(
+            text,
+            color = color,
+            fontSize = 12.sp,
+            modifier = Modifier
+                .background(if (primary && enabled) EtcColors.Gold else EtcColors.Panel2, RoundedCornerShape(8.dp))
+                .border(1.dp, if (primary && enabled) EtcColors.Gold else EtcColors.Line, RoundedCornerShape(8.dp))
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+        )
     }
 }
 
 // GLOSSARY
 // - ToolSettingsWindow(title, modifier, content): the tool's compact settings panel.
 // - SettingNote(text, color): a short secondary line.
+// - TARGET: 44 dp, the least size of a tap target.
 // - Tabular: tabular-figure number style.
 // - formatNumber(value, decimals): a number without trailing zeros.
 // - SettingSlider(label, value, min, max, unit, onChange, curve, whole): a labelled slider with its value.
-// - SettingChoice(label, options, selected, onSelect): a row of choices.
-// - SettingSwitch(label, checked, onChange): a labelled switch.
+// - SettingChoice(label, options, selected, onSelect): a row of choices, wrapping when full.
+// - SettingSwitch(label, checked, modifier, name, onChange): a labelled switch; name is spoken when there is no label.
 // - SettingNumberField(label, value, unit, onCommit, modifier): a number field committed on Done or focus loss.
 // - SettingButton(text, onClick, primary, enabled): a compact button.

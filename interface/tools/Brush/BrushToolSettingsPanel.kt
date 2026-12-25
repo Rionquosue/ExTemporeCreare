@@ -24,7 +24,7 @@ import com.extemporecreare.app.ui.tools.ToolSettingsWindow
 @Composable
 fun BrushToolSettingsPanel(tool: BrushTool, engine: EngineBridge, onResult: (ToolResult) -> Unit) {
     var s by remember { mutableStateOf(tool.settings) }
-    var locked by remember { mutableStateOf(tool.locked != null) }
+    var locked by remember(tool.locked) { mutableStateOf(tool.locked != null) }
     fun set(changed: BrushToolSettings) {
         // The dial may have changed the size since the window opened.
         s = changed.copy(size = tool.settings.size)

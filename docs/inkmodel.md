@@ -183,7 +183,7 @@ The colour intensity is proportional to the carbon density (§6): each channel l
 ## 11. Resolution and time
 
 - **Cells** are 1 document point (`FIBRE_POINTS`), or one splotch pixel when pixels are larger. The grid holds the region the ink has reached plus a 48-cell margin, grown as the network nears its edge, at most 2.5 million cells.
-- **Time:** 0.12 steps a millisecond. A stroke dries live after release for at most 4 s (`RasterStrokeTool.MAX_DRYING_MS`), then settles at once (at most 6000 steps) and is kept as one undo step. A new stroke, undo, redo, save or changing tool settles a drying stroke first.
+- **Time:** 0.12 steps a millisecond. A stroke dries live after release for at most 4 s (`RasterStrokeTool.MAX_DRYING_MS`), then settles at once (at most 6000 steps) and is kept as one undo step. A new stroke, undo, redo, save or changing tool settles a drying stroke first. A new stroke moves earlier wet ink on by the time since that stroke was kept (`idle`), not by what the simulation lagged behind the clock.
 
 ## 12. Where ETC departs from the paper
 

@@ -161,9 +161,9 @@ private fun BackgroundFields(s: DocumentSettings, engine: EngineBridge, change: 
     }
 }
 
-/** Cancel or Create, gold when [primary]. */
+/** A window's closing button (Cancel, Create, Save), gold when [primary]. */
 @Composable
-private fun BigButton(text: String, primary: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+fun BigButton(text: String, primary: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val shape = RoundedCornerShape(10.dp)
     val gold = primary && enabled
     Box(
@@ -183,6 +183,6 @@ private fun convertUnits(s: DocumentSettings, u: String): DocumentSettings {
 
 // GLOSSARY
 // - NewDocumentDialog(initial, engine, onCreate, onCancel): the New Document window. UNITS: px, in, cm, mm.
-// - Tab(text, on, modifier, onClick): the Normal and Infinite tabs. BigButton(text, primary, enabled, modifier, onClick): Cancel and Create.
+// - Tab(text, on, modifier, onClick): the Normal and Infinite tabs. BigButton(text, primary, enabled, modifier, onClick): a window's closing button.
 // - SizeFields(s, change): preset, width, height and unit. BackgroundFields(s, engine, change): paper type and its colour.
 // - convertUnits(s, u): settings in other units, the same size.

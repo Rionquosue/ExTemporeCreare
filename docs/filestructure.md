@@ -168,6 +168,8 @@ EXTEMPORECREARE
 |   |   |-- MixingPad.kt
 |   |-- common/
 |   |   |-- ConfirmDialog.kt
+|   |   |-- FieldFocus.kt
+|   |   |-- MenuOption.kt
 |   |-- debug/
 |   |   |-- DebugOverlay.kt
 |   |-- dial/

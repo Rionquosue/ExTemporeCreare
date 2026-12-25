@@ -1,5 +1,12 @@
 package com.extemporecreare.app.ui.panels
 
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.input.byValue
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.material3.SliderState
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -12,25 +19,26 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Texture
@@ -38,6 +46,7 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -52,15 +61,16 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -70,14 +80,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.extemporecreare.app.ui.common.MenuOption
+import com.extemporecreare.app.ui.common.typedField
 import com.extemporecreare.app.ui.theme.EtcColors
 import org.json.JSONObject
 
-/** The blend modes the cards offer (`uistandards.md` §7.2), as (engine name, label). */
-val BLEND_MODES = listOf(
-    "Normal" to "Normal", "Multiply" to "Multiply", "Screen" to "Screen", "Overlay" to "Overlay", "SoftLight" to "Soft Light",
-    "HardLight" to "Hard Light", "ColorDodge" to "Color Dodge", "ColorBurn" to "Color Burn", "Darken" to "Darken", "Lighten" to "Lighten",
-    "Difference" to "Difference", "Hue" to "Hue", "Saturation" to "Saturation", "Color" to "Color", "Luminosity" to "Luminosity",
+/** The blend modes the cards offer (`uistandards.md` §7.2) in their groups, as (engine name, label). */
+val BLEND_GROUPS = listOf(
+    listOf("Normal" to "Normal"),
+    listOf("Darken" to "Darken", "Multiply" to "Multiply", "ColorBurn" to "Color Burn"),
+    listOf("Lighten" to "Lighten", "Screen" to "Screen", "ColorDodge" to "Color Dodge"),
+    listOf("Overlay" to "Overlay", "SoftLight" to "Soft Light", "HardLight" to "Hard Light"),
+    listOf("Difference" to "Difference"),
+    listOf("Hue" to "Hue", "Saturation" to "Saturation", "Color" to "Color", "Luminosity" to "Luminosity"),
 )
 
 /**
@@ -173,7 +188,7 @@ fun LayerCard(row: JSONObject, depth: Int, actions: LayerCardActions, drag: Card
             )
             Thumbnail(actions.thumbnail(id), kind)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     if (folder) {
                         Icon(
                             if (open) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
@@ -193,8 +208,11 @@ fun LayerCard(row: JSONObject, depth: Int, actions: LayerCardActions, drag: Card
                     val locked = row.optBoolean("locked")
                     CardIcon(if (locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen, if (locked) "Unlock" else "Lock", if (locked) EtcColors.Gold else EtcColors.Text) { actions.setLocked(id, !locked) }
                 }
+                // With large text the blend mode has a row of its own, so that its name can be read.
+                val large = LocalDensity.current.fontScale > 1.3f
+                if (large && kind != "filter") BlendPicker(row.optString("blend", "Normal"), Modifier.fillMaxWidth()) { actions.setBlend(id, it) }
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (kind != "filter") BlendPicker(row.optString("blend", "Normal"), Modifier.weight(1f)) { actions.setBlend(id, it) }
+                    if (!large && kind != "filter") BlendPicker(row.optString("blend", "Normal"), Modifier.weight(1f)) { actions.setBlend(id, it) }
                     PercentControl("Opacity", row.optDouble("opacity", 100.0).toInt(), Modifier) { actions.setOpacity(id, it) }
                     if (kind != "filter") PercentControl("Fill", row.optDouble("fill", 100.0).toInt(), Modifier) { actions.setFill(id, it) }
                 }
@@ -245,10 +263,13 @@ private fun Thumbnail(image: ImageBitmap?, kind: String) {
     }
 }
 
+/** How wide a card's controls are for the finger, whatever their picture's size. */
+val CARD_TARGET = 44.dp
+
 /** A small icon button on a card. */
 @Composable
 private fun CardIcon(icon: ImageVector, description: String, tint: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
-    Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
+    Box(Modifier.size(CARD_TARGET, 30.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
         Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
     }
 }
@@ -296,18 +317,21 @@ private fun StyleMenu(onPick: (String, String, JSONObject) -> Unit) {
 private fun BlendPicker(current: String, modifier: Modifier, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Column(modifier) {
-        Text("Blend mode", color = EtcColors.Soft, fontSize = 10.sp)
+        Text("Blend mode", color = EtcColors.Muted, fontSize = 12.sp)
         Box {
             Row(
-                Modifier.fillMaxWidth().height(32.dp).background(EtcColors.Shell.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).border(1.dp, EtcColors.Line, RoundedCornerShape(8.dp))
+                Modifier.fillMaxWidth().heightIn(min = 32.dp).background(EtcColors.Shell.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).border(1.dp, EtcColors.Line, RoundedCornerShape(8.dp))
                     .clickable { open = true }.padding(start = 8.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(BLEND_MODES.firstOrNull { it.first == current }?.second ?: current, color = EtcColors.Text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(BLEND_GROUPS.flatten().firstOrNull { it.first == current }?.second ?: current, color = EtcColors.Text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Icon(Icons.Outlined.KeyboardArrowDown, null, tint = EtcColors.Muted, modifier = Modifier.size(18.dp))
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                for ((name, label) in BLEND_MODES) DropdownMenuItem(text = { Text(label) }, onClick = { open = false; onPick(name) })
+                BLEND_GROUPS.forEachIndexed { i, group ->
+                    if (i > 0) HorizontalDivider()
+                    for ((name, label) in group) MenuOption(label, name == current) { open = false; onPick(name) }
+                }
             }
         }
     }
@@ -321,37 +345,53 @@ private fun BlendPicker(current: String, modifier: Modifier, onPick: (String) ->
 @Composable
 private fun PercentControl(label: String, value: Int, modifier: Modifier, enabled: Boolean = true, max: Int = 100, onSet: (Int) -> Unit) {
     var v by remember(value) { mutableFloatStateOf(value.toFloat()) }
-    var text by remember(value) { mutableStateOf(value.toString()) }
+    val typed = remember(value) { TextFieldState(value.toString()) }
     var open by remember { mutableStateOf(false) }
-    val commit = { text.toIntOrNull()?.coerceIn(0, max)?.let { n -> v = n.toFloat(); text = n.toString(); if (n != value) onSet(n) } }
+    val focus = LocalFocusManager.current
+    // No number: back to the value it had.
+    val commit = {
+        val n = typed.text.toString().toIntOrNull()?.coerceIn(0, max) ?: value
+        v = n.toFloat()
+        typed.setTextAndPlaceCursorAtEnd(n.toString())
+        if (n != value) onSet(n)
+    }
     Column(modifier) {
-        Text(label, color = EtcColors.Soft, fontSize = 10.sp)
+        Text(label, color = EtcColors.Muted, fontSize = 12.sp)
         Row(
-            Modifier.height(32.dp).background(EtcColors.Shell.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).border(1.dp, EtcColors.Line, RoundedCornerShape(8.dp)).padding(start = 8.dp),
+            Modifier.heightIn(min = 32.dp).background(EtcColors.Shell.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).border(1.dp, EtcColors.Line, RoundedCornerShape(8.dp)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BasicTextField(
-                value = text,
-                onValueChange = { t -> text = t.filter { it.isDigit() }.take(max.toString().length) },
+                state = typed,
+                inputTransformation = InputTransformation.byValue { _, new -> new.filter { it.isDigit() }.take(max.toString().length) },
                 enabled = enabled,
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = TextStyle(color = if (enabled) EtcColors.Text else EtcColors.Soft, fontSize = 12.sp),
                 cursorBrush = SolidColor(EtcColors.Gold),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { commit() }),
-                modifier = Modifier.width(26.dp).onFocusChanged { if (!it.isFocused) commit() }.semantics { contentDescription = "$label percent" },
+                onKeyboardAction = { focus.clearFocus() },
+                modifier = Modifier.widthIn(min = CARD_TARGET).width(IntrinsicSize.Min).typedField(commit).semantics { contentDescription = "$label percent" },
+                decorator = { field -> Box(Modifier.heightIn(min = 32.dp).padding(start = 8.dp), contentAlignment = Alignment.CenterStart) { field() } },
             )
-            Text("%", color = EtcColors.Muted, fontSize = 12.sp)
             Box {
-                Icon(Icons.Outlined.ArrowDropDown, "$label slider", tint = if (enabled) EtcColors.Muted else EtcColors.Soft, modifier = Modifier.size(width = 22.dp, height = 32.dp).clickable(enabled = enabled) { open = true })
+                Row(
+                    Modifier.widthIn(min = CARD_TARGET).heightIn(min = 32.dp).clickable(enabled = enabled) { open = true }.semantics { contentDescription = "$label slider" },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Text("%", color = EtcColors.Muted, fontSize = 12.sp)
+                    Icon(Icons.Outlined.ArrowDropDown, null, tint = if (enabled) EtcColors.Muted else EtcColors.Soft, modifier = Modifier.size(22.dp))
+                }
                 DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                     Column(Modifier.width(240.dp).padding(horizontal = 14.dp, vertical = 6.dp)) {
                         Text("$label ${v.toInt()}%", color = EtcColors.Text, fontSize = 13.sp)
+                        val slide = remember(max) { SliderState(v, trackRange = 0f..max.toFloat()) }
+                        slide.value = v
                         Slider(
-                            value = v,
-                            onValueChange = { v = it; text = it.toInt().toString() },
+                            state = slide,
+                            onValueChange = { v = it; typed.setTextAndPlaceCursorAtEnd(it.toInt().toString()) },
                             onValueChangeFinished = { onSet(v.toInt()) },
-                            valueRange = 0f..max.toFloat(),
+                            modifier = Modifier.semantics { contentDescription = label },
                             colors = SliderDefaults.colors(thumbColor = EtcColors.Gold, activeTrackColor = EtcColors.Gold2, inactiveTrackColor = EtcColors.Line),
                         )
                     }
@@ -362,7 +402,7 @@ private fun PercentControl(label: String, value: Int, modifier: Modifier, enable
 }
 
 // GLOSSARY
-// - BLEND_MODES: the cards' blend modes (engine name, label).
+// - BLEND_GROUPS: the cards' blend modes in their groups (engine name, label). CARD_TARGET: how wide a card's controls are, 44 dp.
 // - LAYER_STYLES: the modifier menu's styles (label, engine command and params, or null when unavailable).
 // - LayerCardActions: what a card asks of the document (select, visibility, lock, thumbnail, opacity, Fill, blend, add a style, mask).
 // - DropHint: where a dragged card would go. CardDrag: the grip drag shared by the cards.

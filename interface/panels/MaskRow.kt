@@ -65,8 +65,7 @@ fun MaskButton(row: JSONObject, masks: MaskContext, actions: MaskActions) {
     var menu by remember { mutableStateOf(false) }
     Box {
         Box(
-            Modifier.size(30.dp)
-                .border(1.dp, if (has) EtcColors.Gold else EtcColors.LineSoft, RoundedCornerShape(8.dp))
+            Modifier.size(CARD_TARGET, 30.dp)
                 .semantics { contentDescription = if (has) "Mask" else "Add mask" }
                 .combinedClickable(
                     onClick = { if (has) menu = true else actions.add(id, if (masks.selected > 0) "selection" else "reveal") },
@@ -74,7 +73,9 @@ fun MaskButton(row: JSONObject, masks: MaskContext, actions: MaskActions) {
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.Contrast, null, tint = if (has) EtcColors.Gold else EtcColors.Muted, modifier = Modifier.size(16.dp))
+            Box(Modifier.size(30.dp).border(1.dp, if (has) EtcColors.Gold else EtcColors.LineSoft, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Contrast, null, tint = if (has) EtcColors.Gold else EtcColors.Muted, modifier = Modifier.size(16.dp))
+            }
         }
         MaskMenu(menu, { menu = false }, row, masks, actions)
     }
@@ -110,8 +111,8 @@ fun MaskRow(row: JSONObject, masks: MaskContext, actions: MaskActions) {
         val status = listOfNotNull("Painting".takeIf { editing }, "Inverted".takeIf { inverted }, "Disabled".takeIf { !enabled }).joinToString(" · ")
         Text(
             status.ifEmpty { if (masks.selected > 0) "Tap: use selection" else "Tap: paint" },
-            color = EtcColors.Soft,
-            fontSize = 10.sp,
+            color = EtcColors.Muted,
+            fontSize = 12.sp,
             modifier = Modifier.weight(1f),
         )
         Box {

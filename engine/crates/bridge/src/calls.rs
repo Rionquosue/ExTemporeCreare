@@ -29,8 +29,17 @@ fn no_session() -> String {
 
 /// Run `f` on session `handle`, catching panics; answers as JSON.
 pub(crate) fn guarded(handle: i64, f: impl FnOnce(&mut sessions::Bridge) -> Result<Value, String>) -> String {
-    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sessions::with(handle, f)));
-    match run {
+    caught(|| sessions::with(handle, f))
+}
+
+/// Run `f` on the stroke session `handle` is painting, catching panics; answers as JSON.
+pub(crate) fn guarded_stroke(handle: i64, f: impl FnOnce(&mut sessions::Live) -> Result<Value, String>) -> String {
+    caught(|| sessions::with_stroke(handle, f))
+}
+
+/// The answer of `run` as JSON (`None`: no such session), a panic as an error.
+fn caught(run: impl FnOnce() -> Option<Result<Value, String>>) -> String {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
         Ok(Some(r)) => answer(r),
         Ok(None) => no_session(),
         Err(_) => json!({ "error": { "kind": "panic", "message": "the engine stopped this call" } }).to_string(),
@@ -59,6 +68,13 @@ pub fn pointer(handle: i64, event: &str, view: &str) -> String {
     guarded(handle, |b| {
         let ev: PointerEvent = serde_json::from_str(event).map_err(|e| format!("event: {e}"))?;
         if ev.kind == PointerKind::Down {
+            // A drawing tool says why nothing will be drawn; what is selected can still be erased.
+            let tool = b.session.tool_id();
+            if !["hand", "selection", "cropImage"].contains(&tool)
+                && let Some(why) = b.session.doc().ok().filter(|st| tool != "eraser" || st.selection.is_empty()).and_then(|st| st.refuses_art())
+            {
+                return Err(why.into());
+            }
             b.gesture_ids = node_ids(b);
             b.gesture_doc = b.session.doc().ok().map(|st| st.doc.clone());
         }
@@ -127,7 +143,8 @@ pub fn set_tool_option(handle: i64, key: &str, value: &str) -> String {
 
 /// What the app's tools read before they act → `{"tool", "document": bool, "canvas":
 /// "finite"|"infinite", "artboards": [{"index", "x", "y", "width", "height"}], "selection": [ids],
-/// "images": [the selected image objects' ids], "editing": bool}`. A canvas with artboards is
+/// "images": [the selected image objects' ids], "editing": bool, "undo": bool, "redo": bool}` (whether
+/// there is a step to undo and to redo). A canvas with artboards is
 /// finite (`filestandard.md` §7A); the artboards are in document points.
 pub fn state(handle: i64) -> String {
     guarded(handle, |b| {
@@ -159,6 +176,8 @@ pub fn state(handle: i64) -> String {
             "selection": selection,
             "images": images,
             "editing": editing,
+            "undo": !st.history.undo.is_empty(),
+            "redo": !st.history.redo.is_empty(),
         }))
     })
 }
@@ -357,7 +376,7 @@ mod tests {
 // GLOSSARY
 // - `answer`: a result as `{"ok": …}` or `{"error": …}` JSON text.
 // - `no_session`: the error answer for an unknown handle.
-// - `guarded`: run a call on a session with panics caught.
+// - `guarded`: run a call on a session with panics caught. `guarded_stroke`: the same on its live stroke. `caught`: their answer, a panic as an error.
 // - `engine_error`: an engine error's message.
 // - `execute`: run an engine command with JSON params.
 // - `pointer`: feed a pointer event to the active tool; on release, reports the objects the gesture added and whether it changed the document.

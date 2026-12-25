@@ -38,10 +38,13 @@ Ex-Tempore Creare: a tablet-first Android art app.
    - `app/` is the Gradle module.
 3. **Bridge:** `components/engine/EngineBridge.kt` calls the Rust bridge. Answers are JSON, either `{"ok": …}` or `{"error": {"kind", "message"}}`.
 
-## State (2026-12-23)
+## State (2026-12-25)
 
 The wet ink work (item 1) is pushed to `inkflow`, everything else to `beta`. In order, the most recent work:
 
+1. UI review of every menu and page against a pass/fail list, with the quick failures fixed: targets at least 44 dp, dark menus and dialogs, readable labels, names whole at 200 % text, panels and windows that don't cover each other, Export Settings' numbers and slices, and the reference board's image menu, embedding and access to its file after a restart. What still fails waits for the owner (new elements, accessibility).
+1. Save keeps the document's file and name; only Save as and a new document ask for one.
+1. Live raster strokes run on a worker thread and hold only what the stroke adds, so nothing pulses or vanishes while strokes dry. A new stroke goes on top of the layer's objects, in a new splotch when the last one isn't on top. Lock canvas and the last splotch are forgotten when the document changes.
 1. Ink Brush, a tool of its own (`tools/InkBrush`, `rasterpaint/bristle.rs`, `ink-sim`): always wet, laid bristle by bristle, with Wet, Dry and Standard presets in `tools/Libraries/presets/ink-brushes`. Its spacing is the distance between stamps. The start of a stroke is repainted as the pen's speed and direction become known; the pen's lean sets how the bristles first lie. The ink values belong to the paper type, and custom paper types are made from the paper type list. Paper sheets no longer tile. Tried on the emulator (about 8 to 10 FPS), not yet with a real pen; the test suites have not been run since.
 1. Ink dynamics for the raster Brush, after a calligraphy video the owner sent (stages 1–5): speed dynamics, taper in and out, streamline, pressure on flow and opacity, bristle tip turned by direction or tilt, paper grain fixed to the canvas, dry brush, wet edges. The Ink Brush has since taken over its presets. All off by default; tested in the engine and rendered from the bridge, not yet tried with a pen on a device.
 1. Wet ink without bristles (`docs/inkmodel.md`, `rasterpaint/inkflow.rs`): `paint.stroke` `inkLoad` (0 = off); no tool in the app uses it since the Ink Brush. Water and pigment soak into a simulated paper, spread along its fibres, granulate, darken at the edge and dry after the pen lifts (`paint.step`, ticked each frame up to 4 s, settled before undo, redo and save).

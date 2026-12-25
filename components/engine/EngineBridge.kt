@@ -56,7 +56,7 @@ class EngineBridge : AutoCloseable {
     /**
      * What the app's tools read → `{"ok": {"tool", "document", "canvas": "finite"|"infinite",
      * "artboards": [{"index", "x", "y", "width", "height"}], "selection": [ids], "images": [ids],
-     * "editing"}}`, in document points.
+     * "editing", "undo", "redo" (whether there is such a step)}}`, in document points.
      */
     fun state(): String = nativeState(live())
 

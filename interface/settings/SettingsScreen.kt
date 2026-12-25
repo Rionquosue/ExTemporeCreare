@@ -1,5 +1,6 @@
 package com.extemporecreare.app.ui.settings
 
+import androidx.compose.foundation.layout.heightIn
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ScrollState
@@ -159,7 +160,7 @@ private fun GroupTab(group: SettingsGroup, on: Boolean, modifier: Modifier = Mod
     val shape = RoundedCornerShape(12.dp)
     val tint = if (on) EtcColors.Gold else EtcColors.Text
     Row(
-        modifier.height(48.dp).background(if (on) EtcColors.Panel2 else EtcColors.Shell, shape).border(1.dp, if (on) EtcColors.Gold else EtcColors.Shell, shape)
+        modifier.heightIn(min = 48.dp).background(if (on) EtcColors.Panel2 else EtcColors.Shell, shape).border(1.dp, if (on) EtcColors.Gold else EtcColors.Shell, shape)
             .selectable(on, role = Role.Tab, onClick = onClick).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
