@@ -1,7 +1,7 @@
 //! Live bridge to the same sparse wet sheet as the tuning executable.
 use super::inkflow::grain::Grain;
 use super::*;
-use etc_ink::{Paper, Settings, Sheet};
+use etc_ink::{Area, Paper, Settings, Sheet, join, share};
 use vectorcraft_doc::paper::{PaperSheet, PaperStock};
 
 #[derive(Clone, Copy)]
@@ -21,6 +21,7 @@ impl Stock {
     }
 }
 impl Paper for Stock {
+    const OBSERVED: bool = false;
     fn relief(&self, x: usize, y: usize) -> f32 {
         let at = self.xf * Point::new(x as f64 + 0.5, y as f64 + 0.5);
         self.sheet.relief(at.x / self.scale, at.y / self.scale)
@@ -41,7 +42,15 @@ pub(super) struct Wet {
     opacity: f64,
     layer: Option<NodeId>,
     down: bool,
+    /// The pixels that look different since the app was last told, and since the opening's sheet.
+    changed: Option<Area>,
+    since: Option<Area>,
 }
+/// Fewer rows of pixels than this are worked out on the calling thread.
+const FEW_ROWS: usize = 24;
+/// How far (ms) a pause's drying stays behind the pause: a stroke's first sample is a little older
+/// than the call that brings it.
+const BEHIND_MS: f64 = 120.;
 impl Wet {
     pub(super) fn begin(
         b: &Brush,
@@ -128,12 +137,40 @@ impl Wet {
             opacity: b.opacity,
             layer,
             down: true,
+            changed: None,
+            since: None,
         })
     }
     fn rect(&self) -> Option<[u32; 4]> {
         self.sheet
             .bounds
             .map(|[x, y, r, b]| [x as u32, y as u32, (r - x) as u32, (b - y) as u32])
+    }
+    /// Take note of the pixels the sheet changed.
+    fn note(&mut self) {
+        let now = self.sheet.take_changed();
+        self.changed = join(self.changed, now);
+        self.since = join(self.since, now);
+    }
+    /// The pixels that look different since the last call (x, y, width, height).
+    fn take_changed(&mut self) -> Option<[u32; 4]> {
+        self.note();
+        self.changed.take().map(|[x, y, r, b]| [x as u32, y as u32, (r - x) as u32, (b - y) as u32])
+    }
+    /// The stroke is kept as the sheet looks once dry: only wet ink still looks different from that.
+    pub(super) fn keep(&mut self) {
+        self.note();
+        (self.changed, self.since) = (self.sheet.wet_area(), None);
+    }
+    /// Dry on into a pause of `ms` since the sheet was kept, until `enough` says so → whether there
+    /// is more to do. The sheet's time stays where it was, so a stroke that comes after the pause
+    /// finds the ink as if it had dried as the stroke began.
+    pub(super) fn dry_ahead(&mut self, ms: f64, enough: impl FnMut() -> bool) -> bool {
+        self.sheet.run_ahead(self.sheet.time + ms - BEHIND_MS, &mut self.paper, enough)
+    }
+    /// Whether the ink has dried no further than a stroke `idle` ms after the sheet was kept wants.
+    pub(super) fn within(&self, idle: f64) -> bool {
+        self.sheet.clock() + 1. <= self.sheet.time + idle
     }
     pub(super) fn dry(&self) -> bool {
         self.sheet.dry()
@@ -144,7 +181,7 @@ impl Wet {
         }
         let _t = etc_ink::profile::time(etc_ink::profile::Section::WetStep);
         self.sheet.advance(ms, &mut self.paper);
-        self.rect()
+        self.take_changed()
     }
     fn rgba(&self, x: u32, y: u32, finished: bool) -> [u8; 4] {
         let base = self.under.get_pixel(x, y).0;
@@ -164,28 +201,53 @@ impl Wet {
         }
         out
     }
-    pub(super) fn preview(&self, x: u32, y: u32) -> [u8; 4] {
+    /// The pixel as the ink shows now (premultiplied), or `None` where none has been.
+    fn preview(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        if !self.sheet.pixel(x as usize, y as usize, false).3 {
+            return None;
+        }
         let mut c = self.rgba(x, y, false);
         let a = c[3] as u16;
         for v in &mut c[..3] {
             *v = ((*v as u16 * a + 127) / 255) as u8;
         }
-        c
+        Some(c)
     }
-    pub(super) fn bake(&self, img: &mut image::RgbaImage, mut memory: Option<&mut Vec<u8>>) {
+    /// The rows of `out` (`width` pixels each) from (x, y) on: what the ink adds over `base`.
+    pub(super) fn show(&self, base: &image::RgbaImage, [x, y, w, h]: [u32; 4], width: u32, out: &mut [u8]) {
+        let mut rows: Vec<(u32, &mut [u8])> = (y..y + h).zip(out.chunks_exact_mut(width as usize * 4)).collect();
+        share(&mut rows, FEW_ROWS, |(yy, row)| {
+            for (xx, out) in (x..x + w).zip(row.chunks_exact_mut(4)) {
+                if let Some(shown) = self.preview(xx, *yy) {
+                    out.copy_from_slice(&added(shown, base.get_pixel(xx, *yy).0));
+                }
+            }
+        });
+    }
+    /// Lay the ink as it shows once dry into `img`, and where water has been into `memory`.
+    pub(super) fn bake(&self, img: &mut image::RgbaImage, memory: Option<&mut Vec<u8>>) {
         let Some([x, y, w, h]) = self.rect() else {
             return;
         };
-        for yy in y..y + h {
+        let width = img.width() as usize;
+        let mut maps = memory.map(|m| m.chunks_exact_mut(width).skip(y as usize));
+        let mut rows: Vec<_> = (y..y + h)
+            .zip(img.chunks_exact_mut(width * 4).skip(y as usize))
+            .map(|(yy, row)| (yy, row, maps.as_mut().and_then(Iterator::next)))
+            .collect();
+        share(&mut rows, FEW_ROWS, |(yy, row, map)| {
             for xx in x..x + w {
-                img.get_pixel_mut(xx, yy).0 = self.rgba(xx, yy, true);
-                if let Some(map) = memory.as_mut()
-                    && self.sheet.pixel(xx as usize, yy as usize, true).3
-                {
-                    map[yy as usize * img.width() as usize + xx as usize] = 255;
+                // Where no ink has been the pixel is as it was.
+                if !self.sheet.pixel(xx as usize, *yy as usize, true).3 {
+                    continue;
+                }
+                let i = xx as usize;
+                row[i * 4..i * 4 + 4].copy_from_slice(&self.rgba(xx, *yy, true));
+                if let Some(map) = map {
+                    map[i] = 255;
                 }
             }
-        }
+        });
     }
 }
 /// A pen sample as read: where (splotch pixels), its pressure, its time on the sheet's clock and
@@ -255,7 +317,6 @@ const OPENING_WIDTHS: f64 = 0.8;
 impl Stroke {
     pub(super) fn add_wet(&mut self, pts: &[Sample]) -> Option<[u32; 4]> {
         let _t = etc_ink::profile::time(etc_ink::profile::Section::WetAdd);
-        let before = self.wet.as_ref()?.rect();
         let xf = self.xf.inverse();
         for s in pts {
             let raw = xf * s.at;
@@ -287,6 +348,8 @@ impl Stroke {
             {
                 // The time since the last stroke passes once, not at each repaint.
                 wet.sheet.advance(time - wet.sheet.time, &mut wet.paper);
+                wet.note();
+                wet.since = None;
                 o.from = Some(wet.sheet.clone());
             }
             self.hold(read);
@@ -305,9 +368,7 @@ impl Stroke {
         }
         // No samples: the pen is up, and the stretch held back tapers to the stroke's end.
         self.lay_tail(pts.is_empty());
-        // Pixels only the last painting of the opening covered are cleared.
-        let end = |[x, y, w, h]: [u32; 4]| [x, y, x + w, y + h];
-        union(before.map(end), self.wet.as_ref()?.rect().map(end)).map(|[x, y, r, b]| [x, y, r - x, b - y])
+        self.wet.as_mut()?.take_changed()
     }
 
     /// How far the strand brush tapers in: the setting, past the length its tuft needs to open to
@@ -366,6 +427,9 @@ impl Stroke {
             reads.push(Read { time: tap.time + DEFAULT_SAMPLE_MS, ..tap });
         }
         let now = wet.sheet.time;
+        // Pixels only the last painting of the opening covered are cleared.
+        wet.note();
+        wet.changed = join(wet.changed, wet.since.take());
         if done {
             wet.sheet = from;
         } else {
@@ -380,7 +444,7 @@ impl Stroke {
         let area = reads.iter().fold([f64::MAX, f64::MAX, 0., 0.], |a: [f64; 4], r| {
             [a[0].min(r.at.x - near), a[1].min(r.at.y - near), a[2].max(r.at.x + near), a[3].max(r.at.y + near)]
         });
-        let still = wet.sheet.still(area);
+        wet.sheet.still(area);
         self.wet_tail.clear();
         for read in reads {
             self.hold(read);
@@ -389,7 +453,7 @@ impl Stroke {
         // The ink moves on to where it had got to.
         if let Some(wet) = &mut self.wet {
             wet.sheet.advance(now - wet.sheet.time, &mut wet.paper);
-            wet.sheet.resume(still);
+            wet.sheet.resume();
         }
     }
 
@@ -430,4 +494,7 @@ impl Stroke {
 // pointed: the strand brush's taper curve. taper_in, OPENING_WIDTHS: how far it tapers in, 0.8 brush sizes past the setting so its tuft opens to a point.
 // Wet::begin maps the brush to etc_ink settings; coating hides bare pores; strands print to a hard edge (gradient, pinning), softened by low hardness and by paper that bleeds; far-spreading paper frays along its fibres (wick, runs); sized paper breaks dry hairs up on its tooth. hold turns strands 90° from Direction so the hairs trail the hand, and gives the sheet the pen's lean.
 // Wet::begin, add_wet, reopen and tick are timed as wet.begin, wet.add, wet.open and wet.step (etc_ink::profile).
+// Wet::changed, since, note, take_changed, keep: the pixels that look different since the app was told, and since the opening's sheet; after a stroke is kept, those still wet.
+// Wet::dry_ahead, within, BEHIND_MS: a pause's drying done during the pause, 120 ms behind it, and whether it went no further than the next stroke wants.
+// Wet::preview, show, bake, FEW_ROWS: a pixel, the live layer and the kept pixels, rows side by side when there are 24 or more.
 // Wet retains a sheet and the pixels under its wash. Stock samples document-space fibres and the seed-resolved paper sheet (relief, emboss).

@@ -601,8 +601,7 @@ impl Sheet {
                     for yy in y0..y1 {
                         for xx in x0..x1 {
                             // A spot that has all the ink this speed leaves takes no more.
-                            let cell = &self.cells[self.index(xx, yy)];
-                            if cell.stroke == self.stroke && cell.coverage as f64 > film_load - 0.03 {
+                            if self.water.coverage(xx, yy, self.stroke).is_some_and(|c| c as f64 > film_load - 0.03) {
                                 continue;
                             }
                             let dx = xx as f64 + 0.5 - start[0];

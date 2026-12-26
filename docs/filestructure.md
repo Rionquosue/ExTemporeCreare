@@ -288,4 +288,4 @@ EXTEMPORECREARE
             |-- README.md
 ```
 
-- `engine/crates/ink-sim/` holds the dependency-free wet bristle solver and its transport tests. `engine/crates/engine/src/cmd/rasterpaint/bristle.rs` connects live strokes and stock sampling to that crate. InkLab uses the same crate by relative path.
+- `engine/crates/ink-sim/` holds the wet bristle solver (its only dependency is `rayon`, for ticks on several threads) and its transport tests. `engine/crates/engine/src/cmd/rasterpaint/bristle.rs` connects live strokes and stock sampling to that crate. InkLab uses the same crate by relative path.

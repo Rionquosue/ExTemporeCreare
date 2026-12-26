@@ -1,11 +1,15 @@
 package com.extemporecreare.app.ui.editor
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
@@ -47,6 +51,8 @@ import com.extemporecreare.app.ui.canvas.Camera
 import com.extemporecreare.app.ui.common.Confirmation
 import com.extemporecreare.app.ui.common.Unsaved
 import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The editor's state: the engine session, the dial's tools in order, the active tool, the camera,
@@ -66,8 +72,15 @@ class EditorState(private val context: Context) {
         const val THUMBNAIL_PX = 112
     }
 
-    /** Layers panel thumbnails by row id, with the revision each was made at. */
-    private val thumbnails = HashMap<Long, Pair<Int, ImageBitmap?>>()
+    /** Layers panel thumbnails by row id; each stays until the row's next one is made. */
+    private val thumbnails = mutableStateMapOf<Long, ImageBitmap>()
+
+    /** Makes the thumbnails, off the UI thread, into one buffer; the latest request, and the open document's number (thumbnails of an earlier one are dropped). */
+    private val thumbnailWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "thumbnails").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 } }
+    private val thumbnailBuffer by lazy { EngineBridge.renderBuffer(THUMBNAIL_PX, THUMBNAIL_PX) }
+    private val thumbnailRequest = AtomicInteger(0)
+    private var thumbnailDocument = 0
+    private val main = Handler(Looper.getMainLooper())
 
     /** Which screen shows: the opening splash, the Settings page or the editor (`uistandards.md` §5.1). */
     enum class Screen { SPLASH, SETTINGS, EDITOR }
@@ -133,6 +146,14 @@ class EditorState(private val context: Context) {
     var revision by mutableIntStateOf(0)
         private set
 
+    /** Goes up when the active tool, the selection or the tool's boxes on the canvas may have changed, which the document's [revision] doesn't tell. */
+    var toolRevision by mutableIntStateOf(0)
+        private set
+
+    /** Goes up when the pen leaves a raster stroke and when one ends: whether there is a step to undo may have changed. */
+    var strokeRevision by mutableIntStateOf(0)
+        private set
+
     /** The primary (stroke) and alternate (fill) colours, `#rrggbb` or null. */
     var primary by mutableStateOf<String?>("#000000")
         private set
@@ -189,6 +210,7 @@ class EditorState(private val context: Context) {
         DebugMode.switchedOn = settings.debugReadout
         EngineBridge.setPresetsRoot(EnginePresets.install(context).path)
         limitUndo()
+        EngineBridge.setImageBudget(DeviceMemory.images(context))
         val folder = java.io.File(context.filesDir, RECOVERY_FOLDER).apply { mkdirs() }
         show(EngineAnswer(engine.execute("prefs.set", JSONObject().put("values", JSONObject().put("recoveryFolder", folder.path).put("autosaveRecovery", true)).toString())).error)
         recoverInterrupted()
@@ -347,9 +369,25 @@ class EditorState(private val context: Context) {
 
     /** Close every document but the active one; their recovery copies go with them. */
     private fun closeOthers() {
-        for (d in documents().filter { !it.active }.sortedByDescending { it.index }) {
-            show(EngineAnswer(engine.execute("file.close", JSONObject().put("index", d.index).toString())).error)
+        val others = documents().filter { !it.active }.sortedByDescending { it.index }
+        for (d in others) show(EngineAnswer(engine.execute("file.close", JSONObject().put("index", d.index).toString())).error)
+        // Their decoded images go too.
+        if (others.isNotEmpty()) EngineBridge.trimImages(0)
+    }
+
+    /** The system asks for memory at [level] (`ComponentCallbacks2`): out of sight, decoded images go down to a quarter of their share, and in the background all of them; they are decoded again when needed. */
+    fun trimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> EngineBridge.trimImages(0)
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> EngineBridge.trimImages(DeviceMemory.images(context) / 4)
         }
+    }
+
+    /** The app ends: the engine session closes. */
+    fun close() {
+        thumbnailRequest.incrementAndGet()
+        thumbnailWorker.shutdown()
+        engine.close()
     }
 
     /** From the splash back to the open document. */
@@ -453,12 +491,15 @@ class EditorState(private val context: Context) {
     /** Make tool [index] the active one (the dial turned it into the sight). */
     fun chooseTool(index: Int) {
         if (index == activeIndex) return
+        engine.mark()
         show(activeTool.deactivate(engine))
         DebugMode.log("tool", "chose ${tools[index].name}")
         activeIndex = index
         settingsOpen = false
         show(activeTool.activate(engine, viewJson()))
-        revision++
+        // The tool left may have finished what it held.
+        if (engine.changedSinceMark()) revision++
+        toolRevision++
     }
 
     /** The tool the pen's button or eraser end took over from, and whether its settings window was open. */
@@ -487,24 +528,39 @@ class EditorState(private val context: Context) {
             DebugMode.log("tool", "${activeTool.name} ${event.kind} (${"%.2f".format(event.x)}, ${"%.2f".format(event.y)}) in ${(System.nanoTime() - started) / 1_000_000} ms → created ${r.created} changed ${r.changed} error ${r.error}")
         }
         show(r)
-        if (event.kind == ToolPointer.Kind.UP || event.kind == ToolPointer.Kind.DOWN || r.changed) revision++
+        val up = event.kind == ToolPointer.Kind.UP
+        if (activeTool is RasterStrokeTool<*>) {
+            // Its worker tells when the document has the stroke ([tickTools]).
+            if (up) strokeRevision++
+            if (r.changed) revision++
+        } else {
+            if (up || r.changed) revision++
+            if (up || event.kind == ToolPointer.Kind.DOWN) toolRevision++
+        }
     }
 
-    /**
-     * Time passes for the active tool at [now] (ms of uptime; the canvas asks every frame while the
-     * Ink Brush's wet ink moves): a stroke that has dried is kept.
-     */
-    fun tickTools(now: Long) {
-        val kept = (activeTool as? RasterStrokeTool<*>)?.tick(engine, now) ?: return
+    /** Before the canvas draws a frame: take in what a raster tool's worker reached; a stroke it kept has changed the document. */
+    fun tickTools() {
+        val kept = (activeTool as? RasterStrokeTool<*>)?.tick() ?: return
         show(kept)
-        revision++
+        strokeRevision++
+        if (kept.changed) revision++
+    }
+
+    /** Whether the active tool's wet ink moves: the canvas then calls [passTime] every frame. */
+    val inkMoves: Boolean get() = (activeTool as? RasterStrokeTool<*>)?.wantsFrames == true
+
+    /** Time passes for the active tool's wet ink at [now] (ms of uptime). */
+    fun passTime(now: Long) {
+        (activeTool as? RasterStrokeTool<*>)?.passTime(engine, now)
     }
 
     /** Keep an ink stroke still drying before something else changes the document. */
     private fun settleTools() {
         (activeTool as? RasterStrokeTool<*>)?.settle(engine)?.let {
             show(it)
-            revision++
+            strokeRevision++
+            if (it.changed) revision++
         }
     }
 
@@ -572,17 +628,47 @@ class EditorState(private val context: Context) {
         if (editing != id) run("transparency.editOpacityMask", JSONObject().put("id", id))
     }
 
-    /** Layers panel row [id]'s thumbnail at the current revision (made once per revision), or null when it has nothing to show. */
-    fun thumbnail(id: Long): ImageBitmap? {
-        thumbnails[id]?.let { (made, image) -> if (made == revision) return image }
-        val buffer = EngineBridge.renderBuffer(THUMBNAIL_PX, THUMBNAIL_PX)
-        val image = if (engine.thumbnail(id, THUMBNAIL_PX, buffer)) {
-            Bitmap.createBitmap(THUMBNAIL_PX, THUMBNAIL_PX, Bitmap.Config.ARGB_8888).also { buffer.rewind(); it.copyPixelsFromBuffer(buffer) }.asImageBitmap()
-        } else {
-            null
+    /** Layers panel row [id]'s thumbnail as last made ([refreshThumbnails]), or null when it has nothing to show. */
+    fun thumbnail(id: Long): ImageBitmap? = thumbnails[id]
+
+    /**
+     * The document may have changed: make the thumbnails of the rows in view ([shown]) whose art did
+     * again, off the UI thread; those of rows that are gone (not in [all]) go. A later call takes over
+     * from one still at work.
+     */
+    fun refreshThumbnails(all: Set<Long>, shown: List<Long>) {
+        if (engine.isClosed) return
+        thumbnails.keys.filter { it !in all }.forEach { thumbnails.remove(it) }
+        val request = thumbnailRequest.incrementAndGet()
+        val document = thumbnailDocument
+        thumbnailWorker.execute {
+            for (id in shown) {
+                if (thumbnailRequest.get() != request) return@execute
+                val image = makeThumbnail(id, thumbnails.containsKey(id)) ?: continue
+                main.post { if (document == thumbnailDocument) image.bitmap?.let { thumbnails[id] = it } ?: thumbnails.remove(id) }
+            }
         }
-        thumbnails[id] = revision to image
-        return image
+    }
+
+    /** A thumbnail made on the worker: null when the row has nothing to show. */
+    private class MadeThumbnail(val bitmap: ImageBitmap?)
+
+    /** Worker only: row [id]'s thumbnail, or null when it is as the one shown ([kept]: there is one). */
+    private fun makeThumbnail(id: Long, kept: Boolean): MadeThumbnail? {
+        val made = try {
+            engine.thumbnail(id, THUMBNAIL_PX, kept, thumbnailBuffer)
+        } catch (_: IllegalStateException) {
+            // The session was closed meanwhile.
+            return null
+        }
+        return when (made) {
+            EngineBridge.THUMBNAIL_SAME -> null
+            EngineBridge.THUMBNAIL_MADE -> {
+                thumbnailBuffer.rewind()
+                MadeThumbnail(Bitmap.createBitmap(THUMBNAIL_PX, THUMBNAIL_PX, Bitmap.Config.ARGB_8888).also { it.copyPixelsFromBuffer(thumbnailBuffer) }.asImageBitmap())
+            }
+            else -> MadeThumbnail(null)
+        }
     }
 
     /** Insert [texture] as a texture layer (`uistandards.md` §7.4): a live pattern, editable, not baked in. */
@@ -658,6 +744,8 @@ class EditorState(private val context: Context) {
     /** After a new or opened document: colours, tool, camera and panels again. */
     private fun afterDocumentChange() {
         tools.forEach { (it as? RasterStrokeTool<*>)?.documentChanged() }
+        thumbnailDocument++
+        thumbnails.clear()
         readColors()
         show(activeTool.activate(engine, viewJson()))
         restoreCamera()
@@ -687,7 +775,7 @@ class EditorState(private val context: Context) {
 // - EditorState: the editor's engine session, tools, active tool, camera, revision, colours, document URI, message and error.
 // - engine: the engine session. store: the tools' saved settings.
 // - tools: the dial's tools in order. activeIndex, activeTool: the active one.
-// - camera: the artwork camera. revision: goes up when the document may have changed.
+// - camera: the artwork camera. revision: goes up when the document may have changed. toolRevision: when the tool, the selection or the tool's boxes may have. strokeRevision: when the pen leaves a raster stroke or one ends.
 // - primary, alternate: the stroke and fill defaults. message: a brief result. error: an error shown until dismissed. settingsOpen: the tool settings window.
 // - documentOpen, backToDocument(): whether a document is open, and the way back to it from the splash. greyscale: the canvas shown in greyscale.
 // - unsaved, replacing(action), askUnsaved(left, action): Save, Discard or Cancel before another document takes the open one's place.
@@ -721,5 +809,6 @@ class EditorState(private val context: Context) {
 // - afterDocumentChange(): colours, tool, camera and panels after a new or opened document.
 // - touched(): the document changed outside the tools.
 // - show(r), show(error): show an error.
-// - THUMBNAIL_PX, thumbnails, thumbnail(id): Layers panel thumbnails, 112 px, made once per revision.
-// - tickTools(now): time passes for the active tool (the Ink Brush's wet ink), keeping a dried stroke. settleTools(): keep a drying stroke before undo, redo or save.
+// - THUMBNAIL_PX, thumbnails, thumbnail(id): Layers panel thumbnails, 112 px, as last made. refreshThumbnails(all, shown), makeThumbnail(id, kept), MadeThumbnail: make those whose art changed, on thumbnailWorker into thumbnailBuffer (thumbnailRequest: the latest call; thumbnailDocument: the open document's number; main: the main thread's handler).
+// - trimMemory(level): give decoded images back to the system. close(): the engine session closes.
+// - tickTools(): take in what a raster tool's worker reached, before a frame. inkMoves, passTime(now): time for the active tool's wet ink. settleTools(): keep a drying stroke before undo, redo or save.

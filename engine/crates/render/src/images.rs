@@ -340,6 +340,18 @@ impl ImageStore {
         self.entries.contains_key(&key)
     }
 
+    /// Drop everything made of the image with content key `content`.
+    pub(crate) fn forget(&mut self, content: &str) {
+        let bytes = &mut self.bytes;
+        self.entries.retain(|key, e| {
+            let stays = &*key.content != content;
+            if !stays {
+                *bytes = bytes.saturating_sub(pixmap_bytes(&e.pm));
+            }
+            stays
+        });
+    }
+
     /// Drop the least recently used entries no one else holds until within budget.
     fn evict(&mut self) {
         if self.bytes <= self.budget {
@@ -440,6 +452,22 @@ pub fn keep_decoded_image(blob: &ImageBlob, img: image::DynamicImage) -> bool {
     };
     remember_size(blob, size);
     true
+}
+
+/// Drop the decoded pixels of `blob` and all made of them: the document has moved on from it, and
+/// an undo decodes it again.
+pub fn forget_image(blob: &ImageBlob) {
+    // The key first: working it out takes the store's lock too.
+    let id = blob_id(blob);
+    store().forget(&id.content);
+}
+
+/// Drop the least recently used decoded images down to `bytes`; the budget stays as it is.
+pub fn trim_image_cache(bytes: usize) {
+    let mut store = store();
+    let budget = store.budget;
+    store.set_budget(bytes.min(budget));
+    store.budget = budget;
 }
 
 /// Whether the store holds the decoded pixels of `blob` at full size.

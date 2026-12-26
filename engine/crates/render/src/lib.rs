@@ -15,7 +15,7 @@ mod freeform;
 mod fx;
 mod group;
 mod images;
-pub use images::{image_cached, keep_decoded_image, physical_memory};
+pub use images::{forget_image, image_cached, keep_decoded_image, physical_memory, trim_image_cache};
 mod ink;
 mod live;
 mod lru;

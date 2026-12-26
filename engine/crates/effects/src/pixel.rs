@@ -1034,6 +1034,46 @@ fn transpose<T: Copy>(src: &[T], dst: &mut [T], w: usize, h: usize) {
     }
 }
 
+/// A raster of fewer pixels than this is worked on by one thread.
+const FEW_PIXELS: usize = 1 << 16;
+
+/// Threads to share the work on `pixels` pixels between: one processor stays free, four at most.
+fn threads(pixels: usize) -> usize {
+    if pixels < FEW_PIXELS { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 4) }
+}
+
+/// Run `f(y, row)` on every row of `w` values, shared between threads: `f` works a row out from its
+/// place alone, so the values are the same for any number of them.
+pub(super) fn each_row<T: Send>(values: &mut [T], w: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    let w = w.max(1);
+    let rows = (values.len() / w).div_ceil(threads(values.len())).max(1);
+    let run = |first: usize, band: &mut [T]| band.chunks_mut(w).enumerate().for_each(|(y, row)| f(first + y, row));
+    let mut bands = values.chunks_mut(rows * w).enumerate();
+    let own = bands.next();
+    std::thread::scope(|s| {
+        for (i, band) in bands {
+            let run = &run;
+            s.spawn(move || run(i * rows, band));
+        }
+        if let Some((_, band)) = own {
+            run(0, band);
+        }
+    });
+}
+
+/// [`blur_plane`] on each of `planes`, side by side when they are large.
+pub(super) fn blur_planes(planes: &mut [&mut Vec<f32>], w: usize, h: usize, sigma: f64) {
+    if threads(w.saturating_mul(h)) < 2 {
+        planes.iter_mut().for_each(|p| blur_plane(p, w, h, sigma));
+        return;
+    }
+    std::thread::scope(|s| {
+        for plane in planes {
+            s.spawn(move || blur_plane(plane, w, h, sigma));
+        }
+    });
+}
+
 /// Gaussian-blur a `w` × `h` plane of values in place (three box passes per axis, zero past the
 /// edges). Does nothing when the sizes don't match.
 pub fn blur_plane(a: &mut Vec<f32>, w: usize, h: usize, sigma: f64) {

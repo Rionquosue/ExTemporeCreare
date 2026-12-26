@@ -2,7 +2,7 @@
 
 The mathematical model for wet ink laid without bristles: how ink laid by the brush diffuses into absorbent paper, carries its carbon along the paper's fibres, leaves it in the fibres and dries. It is built on **Wang and Rokne 2007**, *Pressure Based Ink Diffusion Model for Real-Time Simulation of Chinese Calligraphy* (GRAPP 2007, 271–276), implemented as the paper states it. Where the paper leaves a choice open, or something had to be added for ETC, §12 says so.
 
-The code is `engine/crates/engine/src/cmd/rasterpaint/inkflow.rs`. `paint.stroke` uses it when `inkLoad` is above 0 and the stroke is not a wet bristle one. The app's Ink Brush always paints with bristles, which `rasterpaint/bristle.rs` and the `ink-sim` crate simulate instead; the Brush tool paints dry.
+The code is `engine/crates/engine/src/cmd/rasterpaint/inkflow.rs`. `paint.stroke` uses it when `inkLoad` is above 0 and the stroke is not a wet bristle one. The app's Ink Brush always paints with bristles, which `rasterpaint/bristle.rs` and the `ink-sim` crate simulate instead (its ticks run on several threads with the same result for any number of them; `ink-sim/src/water.rs` says how); the Brush tool paints dry.
 
 The model has two layers. Ink the brush lays first pools on the paper's surface, where it flows, levels out, darkens at its edges and settles its pigment (S1–S8, built on **Curtis et al. 1997**, *Computer-Generated Watercolor*, §4.2–4.6). The paper absorbs the surface water over time, and that water diffuses through the fibres (§1–7, Wang and Rokne). **The surface layer is not built yet:** in the current code the brush lays ink straight into the paper (§2).
 

@@ -25,7 +25,7 @@ import com.extemporecreare.app.ui.tools.ToolSettingsWindow
  * tools must (`script_structure.md`, UI rule 4); cropping the canvas leaves the art in place.
  */
 @Composable
-fun CropToolSettingsPanel(tool: CropTool, engine: EngineBridge, viewJson: String, onResult: (ToolResult) -> Unit, requestSave: () -> Unit) {
+fun CropToolSettingsPanel(tool: CropTool, engine: EngineBridge, viewJson: () -> String, onResult: (ToolResult) -> Unit, requestSave: () -> Unit) {
     var warn by remember { mutableStateOf(false) }
     val mode = tool.mode
     ToolSettingsWindow(CropTool.NAME) {
@@ -39,7 +39,7 @@ fun CropToolSettingsPanel(tool: CropTool, engine: EngineBridge, viewJson: String
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SettingButton("Cancel", { onResult(tool.cancel(engine)) }, enabled = mode != CropMode.UNAVAILABLE)
             SettingButton("Apply", {
-                if (mode == CropMode.IMAGE) warn = true else onResult(tool.apply(engine, viewJson))
+                if (mode == CropMode.IMAGE) warn = true else onResult(tool.apply(engine, viewJson()))
             }, primary = true, enabled = mode != CropMode.UNAVAILABLE)
         }
     }
@@ -48,7 +48,7 @@ fun CropToolSettingsPanel(tool: CropTool, engine: EngineBridge, viewJson: String
             onDismissRequest = { warn = false },
             title = { Text("Crop the image?") },
             text = { Text("The image's pixels outside the box are removed. You can undo it, or save first to keep a copy.") },
-            confirmButton = { TextButton(onClick = { warn = false; onResult(tool.apply(engine, viewJson)) }) { Text("Crop") } },
+            confirmButton = { TextButton(onClick = { warn = false; onResult(tool.apply(engine, viewJson())) }) { Text("Crop") } },
             dismissButton = {
                 Row {
                     TextButton(onClick = { warn = false; requestSave() }) { Text("Save first") }

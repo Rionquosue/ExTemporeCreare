@@ -79,6 +79,37 @@ pub fn step(handle: i64, ms: f64) -> String {
     })
 }
 
+/// The longest [`dry`] works at a time, ms: a stroke that starts meanwhile waits no longer.
+const DRY_SLICE_MS: u128 = 6;
+
+/// Between strokes: let the last stroke's wet ink dry on, a slice of work at a time, up to `ms`
+/// milliseconds after it was kept, so that the next stroke needn't make up the whole pause. What it
+/// finds is the same either way → `{"more": bool (call again at once), "dry": bool (nothing left to
+/// do)}`.
+pub fn dry(handle: i64, ms: f64) -> String {
+    let mut taken = None;
+    let answer = guarded(handle, |b: &mut Bridge| {
+        let doc = b.session.doc().ok().map(|st| &st.doc);
+        taken = b.splotch_cache.as_mut().zip(doc).and_then(|(c, doc)| c.take_drying(doc));
+        Ok(json!({ "more": false, "dry": true }))
+    });
+    let Some(mut drying) = taken else { return answer };
+    // The session answers other calls meanwhile.
+    let start = std::time::Instant::now();
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
+        let (more, dry) = drying.run(ms, || start.elapsed().as_millis() >= DRY_SLICE_MS);
+        (more, dry, drying)
+    }));
+    guarded(handle, |b: &mut Bridge| {
+        let (more, dry, drying) = run.map_err(|_| "the ink could not dry on")?;
+        if let Some(cache) = &mut b.splotch_cache {
+            cache.put_drying(drying);
+        }
+        Ok(json!({ "more": more, "dry": dry }))
+    })
+}
+
 /// Drop the stroke being painted, changing nothing → `true`.
 pub fn cancel(handle: i64) -> String {
     guarded_stroke(handle, |live| {
@@ -167,5 +198,6 @@ mod tests {
 // - `add`: paint the stroke on to more points → the pixels painted.
 // - `pixels`: the stroke's live layer over a region, premultiplied RGBA.
 // - `step`: let time pass for the stroke's wet ink → the pixels it changed and whether it is dry.
+// - `dry`, `DRY_SLICE_MS`: between strokes, let the last stroke's ink dry on a slice at a time.
 // - `end`: the pen was released: keep the stroke, one undo step.
 // - `cancel`: drop the stroke being painted.

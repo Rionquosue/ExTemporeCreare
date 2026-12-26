@@ -13,8 +13,8 @@ import java.nio.ByteOrder
  */
 class EngineBridge : AutoCloseable {
 
-    /** The engine session's handle; 0 once closed. */
-    private var handle: Long = nativeCreate()
+    /** The engine session's handle; 0 once closed (read on the tools' and the renders' threads too). */
+    @Volatile private var handle: Long = nativeCreate()
 
     /** Whether [close] has run. */
     val isClosed: Boolean get() = handle == 0L
@@ -33,7 +33,7 @@ class EngineBridge : AutoCloseable {
      * Feed a pointer event to the active tool → the JSON answer, whose `ok` is `{"requests": [the
      * tool's requests to the UI], "created": [ids], "changed"}`; on a release (`up`) the tool's edit is
      * applied first, `created` lists the outermost objects the gesture added since its press and
-     * `changed` tells whether it changed the document. [eventJson] is `{"kind": "down"|"drag"|"up"|"move", "pos": {"x", "y"},
+     * `changed` tells whether it changed the document (on a press, whether the press itself did). [eventJson] is `{"kind": "down"|"drag"|"up"|"move", "pos": {"x", "y"},
      * "pressure"?, "mods"?}` in document points; [viewJson] is the view state (`zoom`, `outline`,
      * `smartGuides`, `snapToGrid`…; missing fields keep the engine's defaults).
      */
@@ -99,13 +99,21 @@ class EngineBridge : AutoCloseable {
 
     /**
      * Layers panel row [id]'s thumbnail, [size] pixels square, into [out] (direct, at least
-     * [size] × [size] × 4 bytes, RGBA premultiplied) → whether it was filled; false for a row with
-     * nothing to show (an empty layer, a filter layer).
+     * [size] × [size] × 4 bytes, RGBA premultiplied) → [THUMBNAIL_MADE], or without drawing
+     * [THUMBNAIL_SAME] when it would be the last one made for the row again (only when [kept]: the
+     * caller still has that), or [THUMBNAIL_NONE] for a row with nothing to show (an empty layer, a
+     * filter layer). The session stays free for other calls while it is drawn: call it off the UI thread.
      */
-    fun thumbnail(id: Long, size: Int, out: ByteBuffer): Boolean {
+    fun thumbnail(id: Long, size: Int, kept: Boolean, out: ByteBuffer): Int {
         require(out.isDirect) { "the thumbnail buffer must be direct" }
-        return nativeThumbnail(live(), id, size, out)
+        return nativeThumbnail(live(), id, size, kept, out)
     }
+
+    /** Remember the document as it is now, for [changedSinceMark]. */
+    fun mark() = nativeMark(live())
+
+    /** Whether the active document has been edited, or is another one, since [mark]. */
+    fun changedSinceMark(): Boolean = nativeChangedSinceMark(live())
 
     /**
      * Let the undo steps of the open documents keep at most [bytes] of memory together
@@ -153,6 +161,13 @@ class EngineBridge : AutoCloseable {
     fun paintStep(ms: Double): String = nativePaintStep(live(), ms)
 
     /**
+     * Between strokes: let the ink of the stroke kept [ms] milliseconds ago dry on, a few milliseconds
+     * of work a call, so that the next stroke needn't make up the pause (it finds the same ink either
+     * way) → `{"ok": {"more": bool (there is more to do now), "dry": bool (nothing is left to do)}}`.
+     */
+    fun paintDry(ms: Double): String = nativePaintDry(live(), ms)
+
+    /**
      * Open the file copied to [tempPath] (its display name [name] gives the title and type) as a
      * document whose path is [uri] → the JSON answer. [EngineFiles] does the copying.
      */
@@ -190,6 +205,17 @@ class EngineBridge : AutoCloseable {
         /** A direct buffer for [render] of [width] × [height] pixels. */
         fun renderBuffer(width: Int, height: Int): ByteBuffer =
             ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
+
+        /** What [thumbnail] did: nothing to show, a new picture, the same as the last one. */
+        const val THUMBNAIL_NONE = 0
+        const val THUMBNAIL_MADE = 1
+        const val THUMBNAIL_SAME = 2
+
+        /** Let the renderers keep at most [bytes] of decoded images. */
+        fun setImageBudget(bytes: Long) = nativeSetImageBudget(bytes)
+
+        /** Drop kept decoded images down to [bytes], the least recently used first; they are decoded again when needed. */
+        fun trimImages(bytes: Long) = nativeTrimImages(bytes)
 
         /** Whether the file at [path] is a valid `.etc` project → `{"ok": true}` or the error. */
         fun validate(path: String): String = nativeValidate(path)
@@ -241,6 +267,7 @@ class EngineBridge : AutoCloseable {
         @JvmStatic private external fun nativePaintEnd(handle: Long): String
         @JvmStatic private external fun nativePaintCancel(handle: Long): String
         @JvmStatic private external fun nativePaintStep(handle: Long, ms: Double): String
+        @JvmStatic private external fun nativePaintDry(handle: Long, ms: Double): String
         @JvmStatic private external fun nativeOpen(handle: Long, temp: String, name: String, uri: String): String
         @JvmStatic private external fun nativeSave(handle: Long, mode: String, params: String, tempDir: String): String
         @JvmStatic private external fun nativeSaveFinish(handle: Long, ok: Boolean, finalUri: String): String
@@ -251,7 +278,11 @@ class EngineBridge : AutoCloseable {
         @JvmStatic private external fun nativeBoardLinks(board: String, boardDir: String): String
         @JvmStatic private external fun nativeBoardRelink(board: String, id: String, file: String, boardDir: String): String
         @JvmStatic private external fun nativeBoardFindMissing(board: String, boardDir: String, folders: String): String
-        @JvmStatic private external fun nativeThumbnail(handle: Long, id: Long, size: Int, out: ByteBuffer): Boolean
+        @JvmStatic private external fun nativeThumbnail(handle: Long, id: Long, size: Int, kept: Boolean, out: ByteBuffer): Int
+        @JvmStatic private external fun nativeMark(handle: Long)
+        @JvmStatic private external fun nativeChangedSinceMark(handle: Long): Boolean
+        @JvmStatic private external fun nativeSetImageBudget(bytes: Long)
+        @JvmStatic private external fun nativeTrimImages(bytes: Long)
         @JvmStatic private external fun nativeRender(
             handle: Long,
             x: Double,
@@ -282,9 +313,11 @@ class EngineBridge : AutoCloseable {
 // - view(), setView(cameraJson): the artwork camera kept with the document.
 // - setHistoryBudget(bytes): the most memory the undo steps may keep → JSON answer.
 // - layers(): the Layers panel's rows → JSON answer.
-// - thumbnail(id, size, out): a Layers panel row's thumbnail into a direct buffer.
+// - thumbnail(id, size, kept, out): a Layers panel row's thumbnail into a direct buffer, drawn only when it has changed → THUMBNAIL_NONE, THUMBNAIL_MADE or THUMBNAIL_SAME.
+// - mark(), changedSinceMark(): whether the document changed between the two.
+// - setImageBudget(bytes), trimImages(bytes): the most memory decoded images may keep, and dropping them.
 // - paintDefaults(), setPaintDefaults(valuesJson): the primary (stroke) and alternate (fill) colours → JSON answer.
-// - paintBegin, paintAdd, paintPixels, paintStep, paintEnd, paintCancel: the Brush tool's live raster stroke into a splotch (paintStep: time for its wet ink).
+// - paintBegin, paintAdd, paintPixels, paintStep, paintDry, paintEnd, paintCancel: the Brush tool's live raster stroke into a splotch (paintStep: time for its wet ink; paintDry: the kept ink dries on between strokes).
 // - openCopied(tempPath, name, uri): open a file copied to a temporary file, with its URI as path.
 // - saveToTemp(mode, paramsJson, tempDir): write a save into temporary files and keep it pending.
 // - saveFinish(ok, finalUri): complete or drop the pending save; finalUri is where the file ended up.
@@ -294,4 +327,4 @@ class EngineBridge : AutoCloseable {
 // - setPresetsRoot(path): set the built-in presets folder.
 // - boardNew, boardRead, boardWrite, boardLinks, boardRelink, boardFindMissing: reference boards (.etcr) on file paths;
 //   read and write take the folder embedded images are kept in.
-// - nativeCreate, nativeDestroy, nativeSetPresetsRoot, nativeExecute, nativePointer, nativeSelectTool, nativeToolOptions, nativeSetToolOption, nativeState, nativeOverlays, nativeNewDocument, nativeDocuments, nativeView, nativeSetView, nativeSetHistoryBudget, nativeLayers, nativePaintDefaults, nativeSetPaintDefaults, nativePaint* (Begin, Add, Pixels, Step, End, Cancel), nativeOpen, nativeSave, nativeSaveFinish, nativeValidate, nativeBoard*, nativeRender, nativeThumbnail: the JNI functions in engine/crates/bridge/src/jni_exports.rs.
+// - nativeCreate, nativeDestroy, nativeSetPresetsRoot, nativeExecute, nativePointer, nativeSelectTool, nativeToolOptions, nativeSetToolOption, nativeState, nativeOverlays, nativeNewDocument, nativeDocuments, nativeView, nativeSetView, nativeSetHistoryBudget, nativeLayers, nativePaintDefaults, nativeSetPaintDefaults, nativePaint* (Begin, Add, Pixels, Step, End, Cancel), nativeOpen, nativeSave, nativeSaveFinish, nativeValidate, nativeBoard*, nativeRender, nativeThumbnail, nativeMark, nativeChangedSinceMark, nativeSetImageBudget, nativeTrimImages: the JNI functions in engine/crates/bridge/src/jni_exports.rs.

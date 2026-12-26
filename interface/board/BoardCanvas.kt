@@ -105,10 +105,10 @@ fun BoardCanvas(
                         // Two fingers: the view, never an image.
                         navigating = true
                         moved = true
-                        val before = prev?.takeIf { it.changes.count { c -> c.pressed } >= 2 }
-                        if (before != null) {
-                            val c0 = before.calculateCentroid()
-                            val c1 = event.calculateCentroid()
+                        // From where the fingers down before and now were to where they are: one that has just landed doesn't pull the view.
+                        if (event.changes.count { it.pressed && it.previousPressed } >= 2) {
+                            val c0 = event.calculateCentroid(useCurrent = false)
+                            val c1 = event.calculateCentroid(useCurrent = true)
                             val cam = board.camera()
                             board.setCamera(cam.navigated(BoardPoint(c0.x.toDouble(), c0.y.toDouble()), BoardPoint(c1.x.toDouble(), c1.y.toDouble()), event.calculateZoom().toDouble(), event.calculateRotation().toDouble(), w, h))
                             changed()

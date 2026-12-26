@@ -380,7 +380,7 @@ impl BrushPaintTool {
     /// The tool's brush, else the document's current brush, skipping a name the document's brush
     /// library no longer has (a deleted brush), so the stroke is drawn without it.
     fn brush_name(&self, cx: &ToolContext) -> Option<String> {
-        [self.brush.clone(), vectorcraft_brush::current(cx.doc)].into_iter().flatten().find(|n| vectorcraft_brush::find(cx.doc, n).is_some())
+        [self.brush.clone(), vectorcraft_brush::current(cx.doc)].into_iter().flatten().find(|n| vectorcraft_brush::has(cx.doc, n))
     }
     fn map(&self, cx: &ToolContext, acts: Vec<Action>) -> Vec<Action> {
         if !acts.iter().any(|a| matches!(a, Action::Preview(c, _) if c == "path.freehand")) {

@@ -1047,10 +1047,38 @@ impl Brush {
 
 /// The brush library of `doc`: its stored brushes, or the defaults when it has none.
 pub fn library(doc: &Document) -> Vec<Brush> {
-    match doc.unknown.get(DOC_KEY) {
-        Some(v) => parse_library(v),
+    match kept_library(doc) {
+        Some(lib) => lib.to_vec(),
         None => defaults().to_vec(),
     }
+}
+
+/// How many parsed libraries are kept ([`kept_library`]): a document's own and those of the steps
+/// and copies worked on beside it.
+const KEPT_LIBRARIES: usize = 4;
+
+/// A document's stored values as they were parsed, and the brushes in them.
+type KeptLibrary = (std::sync::Weak<serde_json::Map<String, serde_json::Value>>, Arc<Vec<Brush>>);
+
+/// The brushes stored in `doc`, parsed once for each state of its stored values: a changed copy
+/// lies elsewhere, and the weak reference keeps the place from being used again. `None` when it
+/// stores none.
+fn kept_library(doc: &Document) -> Option<Arc<Vec<Brush>>> {
+    static KEPT: std::sync::Mutex<Vec<KeptLibrary>> = std::sync::Mutex::new(Vec::new());
+    let stored = doc.unknown.get(DOC_KEY)?;
+    let place = vectorcraft_doc::Shared::downgrade(&doc.unknown);
+    let kept = || KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, lib)) = kept().iter().find(|(at, _)| at.ptr_eq(&place)) {
+        return Some(lib.clone());
+    }
+    let lib = Arc::new(parse_library(stored));
+    let mut kept = kept();
+    kept.retain(|(at, _)| at.strong_count() > 0 && !at.ptr_eq(&place));
+    if kept.len() >= KEPT_LIBRARIES {
+        kept.remove(0);
+    }
+    kept.push((place, lib.clone()));
+    Some(lib)
 }
 
 /// Parse a stored library value (malformed entries are skipped, values kept within their
@@ -1103,7 +1131,12 @@ pub fn store(doc: &mut Document, lib: &[Brush]) {
 
 /// Find a brush by name.
 pub fn find(doc: &Document, name: &str) -> Option<Brush> {
-    library(doc).into_iter().find(|b| b.name == name)
+    kept_library(doc).as_deref().map_or(defaults(), Vec::as_slice).iter().find(|b| b.name == name).cloned()
+}
+
+/// Whether the library of `doc` has a brush of that name.
+pub fn has(doc: &Document, name: &str) -> bool {
+    kept_library(doc).as_deref().map_or(defaults(), Vec::as_slice).iter().any(|b| b.name == name)
 }
 
 /// The current brush name (Paintbrush tool, Brushes panel highlight).

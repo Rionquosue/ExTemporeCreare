@@ -4,6 +4,9 @@ mod filaments;
 pub mod field;
 pub mod paper;
 pub mod profile;
+mod water;
+pub use water::{Area, join, share};
+use water::Water;
 use filaments::{Contact, Pose};
 pub const MAX_BRISTLES: usize = 512;
 
@@ -510,38 +513,12 @@ pub fn response(words: [u16; 2], axes: [[f32; 2]; 2]) -> [f32; 3] {
     out
 }
 pub trait Paper {
+    /// Whether the sheet tells [`Paper::observe`] of every cell that changes. A paper that doesn't
+    /// listen saves the time.
+    const OBSERVED: bool = true;
     fn relief(&self, x: usize, y: usize) -> f32;
     fn factors(&self, x: usize, y: usize) -> [f32; 3];
     fn observe(&mut self, _x: usize, _y: usize, _time: f64, _depth: f32) {}
-}
-#[derive(Clone, Copy, Default)]
-struct Cell {
-    w: f32,
-    c: f32,
-    bound: f32,
-    developed: f32,
-    // Fraction of local wetting time accumulated since this cell became wet.
-    // Pressure primes it at contact. It resets only after the cell dries.
-    hydration: f32,
-    flow: [f32; 2],
-    dw: f32,
-    dc: f32,
-    df: [f32; 2],
-    grain: f32,
-    tooth: f32,
-    bed: [f32; 3],
-    coverage: f32,
-    stroke: u32,
-    listed: bool,
-    reached: bool,
-}
-impl Cell {
-    fn depth(&self, mass: f32, coating: f64) -> f32 {
-        // As fibre valleys fill, fine relief modulates density less. Preserve
-        // the larger optical variation from local pigment mass and pooling.
-        let fill = coating.clamp(0., 1.) as f32 * (mass * self.bed[2] * 1.6).clamp(0., 1.);
-        2.55 * (self.tooth + fill * (1. - self.tooth)) * mass
-    }
 }
 #[derive(Clone, Copy)]
 pub struct Sample {
@@ -571,17 +548,15 @@ pub struct Sheet {
     pub settings: Settings,
     width: usize,
     height: usize,
-    tiles: Vec<u32>,
-    cells: Vec<Cell>,
-    active: Vec<usize>,
+    water: Water,
     brush: Brush,
     last: Option<Sample>,
     stroke: u32,
+    /// The box round every cell ink has reached.
+    pub bounds: Option<Area>,
     clock: f64,
     pub time: f64,
-    pub bounds: Option<[usize; 4]>,
     pub deposited: [f64; 2],
-    pub evaporated: f64,
     // Hairs that have thrown ink.
     thrown: usize,
 }
@@ -600,17 +575,14 @@ impl Sheet {
             settings,
             width,
             height,
-            tiles: vec![0; width.div_ceil(8) * height.div_ceil(8)],
-            cells: vec![Cell::default(); 64],
-            active: vec![],
+            water: Water::new(width, height),
             brush: Brush::new(settings),
             last: None,
             stroke: 0,
+            bounds: None,
             clock: 0.,
             time: 0.,
-            bounds: None,
             deposited: [0.; 2],
-            evaporated: 0.,
             thrown: 0,
         }
     }
@@ -623,67 +595,28 @@ impl Sheet {
         self.brush.unit = unit;
         self.brush.supply = unit * unit * nib / 115. * (nib + 120.) / 235.;
     }
-    fn index(&self, x: usize, y: usize) -> usize {
-        self.tiles[y / 8 * self.width.div_ceil(8) + x / 8] as usize + (y % 8) * 8 + x % 8
-    }
-    fn open(&mut self, x: usize, y: usize, p: &impl Paper) -> usize {
-        let t = &mut self.tiles[y / 8 * self.width.div_ceil(8) + x / 8];
-        if *t == 0 {
-            *t = self.cells.len() as u32;
-            self.cells.resize(self.cells.len() + 64, Cell::default());
-        }
-        let i = self.index(x, y);
-        let a = &mut self.cells[i];
-        if a.bed[2] == 0. {
-            a.grain = p.relief(x, y);
-            a.bed = p.factors(x, y).map(|v| (v * 160.).round() / 160.);
-            let s = self.settings;
-            let g = a.grain as f64;
-            let mut band = 0.;
-            for k in -3i32..=3 {
-                let yy = (y as i64 + k as i64).rem_euclid(self.height as i64) as usize;
-                band += p.relief(x, yy) as f64 * (4 - k.abs()) as f64 / 16.;
-            }
-            let h = (g + s.fibre * (0.5 + 1.45 * (band - 0.5) - g)).clamp(0., 1.);
-            a.tooth = ((1. + s.gain * (h - 0.5)).clamp(0.38, 1.8)
-                * (1. - s.pores * ((0.26 - h) * 12.).clamp(0., 1.))) as f32;
-        }
-        i
-    }
-    fn touch(&mut self, i: usize, x: usize, y: usize) {
-        let a = &mut self.cells[i];
-        if a.listed {
-            return;
-        }
-        a.listed = true;
-        a.reached = true;
-        self.active.push(y * self.width + x);
-        let b = self.bounds.get_or_insert([x, y, x + 1, y + 1]);
-        b[0] = b[0].min(x);
-        b[1] = b[1].min(y);
-        b[2] = b[2].max(x + 1);
-        b[3] = b[3].max(y + 1);
-    }
     pub fn dry(&self) -> bool {
-        self.active.is_empty()
+        self.water.dry()
     }
+    /// The pigment at (x, y), how deep it lies (as it shows, or once dry with `final_mass`), whether a
+    /// brush laid ink there, and whether ink reached it.
     pub fn pixel(&self, x: usize, y: usize, final_mass: bool) -> (f32, f32, bool, bool) {
-        let a = self.cells[self.index(x, y)];
-        let mass = a.c + a.bound;
-        (
-            mass,
-            a.depth(
-                if final_mass { mass } else { a.developed },
-                self.settings.coating,
-            ),
-            a.stroke != 0,
-            a.reached,
-        )
+        self.water.pixel(x, y, final_mass, self.settings.coating)
     }
     pub fn totals(&self) -> [f64; 2] {
-        self.cells.iter().fold([self.evaporated, 0.], |[w, m], a| {
-            [w + a.w as f64, m + a.c as f64 + a.bound as f64]
-        })
+        self.water.totals()
+    }
+    /// The time the last tick brought the cells to.
+    pub fn clock(&self) -> f64 {
+        self.clock
+    }
+    /// The box round the cells that look different since the last call.
+    pub fn take_changed(&mut self) -> Option<Area> {
+        self.water.take_changed()
+    }
+    /// The box round the cells that hold water.
+    pub fn wet_area(&self) -> Option<Area> {
+        self.water.wet_area()
     }
     /// Tip center in strand pitches, right-hand bridge strength, tip water
     /// saturation, tip pigment concentration and total strand water/pigment.
@@ -716,183 +649,35 @@ impl Sheet {
             self.brush.feed,
         ]
     }
-    // The outgoing budget is at most 4*(0.17+0.072)+0.03 at full
-    // diffusion. Reserve extra headroom for directed flux only where needed.
-    fn tick(&mut self, p: &mut impl Paper) {
-        let s = self.settings;
-        for j in 0..self.active.len() {
-            let k = self.active[j];
-            let (x, y) = (k % self.width, k / self.width);
-            let i = self.index(x, y);
-            let a = self.cells[i];
-            if a.w < 0.001 {
-                continue;
-            }
-            let speed = a.flow[0].abs() + a.flow[1].abs();
-            let fraction = (speed / a.w).min(0.55);
-            for (d, (xx, yy)) in [
-                (x.wrapping_sub(1), y),
-                (x + 1, y),
-                (x, y.wrapping_sub(1)),
-                (x, y + 1),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if xx >= self.width || yy >= self.height {
-                    continue;
-                }
-                let axis = d / 2;
-                let push = a.flow[axis] * if d % 2 == 0 { -1. } else { 1. };
-                let l = self.open(xx, yy, p);
-                let b = self.cells[l];
-                // The pore reservoir holds water against lateral flow. A moving
-                // surface film can still carry its suspended load over a dry edge.
-                let capacity = s.storage as f32 * a.bed[2];
-                let diff = (a.w - b.w.max(capacity)).max(0.);
-                if diff == 0. && push <= 0. {
-                    continue;
-                }
-                let mut f = 0.09
-                    * (b.grain * 0.75 + 0.55)
-                    * (a.bed[axis] + b.bed[axis])
-                    * 0.5
-                    * b.bed[2]
-                    * s.diffusion as f32;
-                if b.w < 0.06 {
-                    f *= (s.wick as f32 * (0.015 + 0.14 * ((b.grain - 0.57) * 5.).clamp(0., 1.)))
-                        .min(1.)
-                }
-                if s.runs > 0. {
-                    f *= (s.runs as f32 * (14. * (b.bed[2] - 1.) + 4. * (b.bed[axis] - 1.))).exp();
-                }
-                let adv = if push > 0. {
-                    fraction * push / speed
-                } else {
-                    0.
-                };
-                let seep = f.min(0.17 - fraction * 0.25) * diff;
-                let dv = seep + adv * a.w;
-                let mut dc = (seep * s.entrainment.clamp(0., 1.) as f32 + adv * a.w) * a.c / a.w;
-                if diff > 0. && b.w > 0.02 {
-                    dc += 0.0525
-                        * s.mixing.clamp(0., 1.) as f32
-                        * b.w
-                        * (a.c / a.w - b.c / b.w).max(0.);
-                }
-                // A continuous pigment film exchanges suspended colour freely.
-                // Across its contact line, fibres strain pigment from the water.
-                // Retain the rejected mass in the donor. The two fluxes still
-                // use equal and opposite increments on both sides of the face.
-                if s.pinning > 0. {
-                    let film = ((b.bound + b.c) * 2.5 * b.bed[2]).clamp(0., 1.);
-                    dc *= 1. - s.pinning.min(1.) as f32 * (1. - film * film * (3. - 2. * film));
-                }
-                self.cells[i].dw -= dv;
-                self.cells[l].dw += dv;
-                self.cells[i].dc -= dc;
-                self.cells[l].dc += dc;
-                for axis in 0..2 {
-                    let transfer = a.flow[axis] * (dv / a.w);
-                    self.cells[i].df[axis] -= transfer;
-                    self.cells[l].df[axis] += transfer;
-                }
-                self.touch(l, xx, yy);
-            }
-        }
-        let mut kept = 0;
-        for j in 0..self.active.len() {
-            let k = self.active[j];
-            let (x, y) = (k % self.width, k / self.width);
-            let i = self.index(x, y);
-            let a = &mut self.cells[i];
-            a.w += a.dw;
-            a.c += a.dc;
-            a.dw = 0.;
-            a.dc = 0.;
-            debug_assert!(a.w >= -1e-5 && a.c >= -1e-5);
-            let lost = a.w.min(15. * (0.000033 + 0.00025 * a.w) * s.drying as f32);
-            let drag =
-                (-15.0f32 / s.decay_ms as f32 * a.bed[2]).exp() * (1. - lost / a.w.max(1e-9));
-            for d in 0..2 {
-                a.flow[d] = (a.flow[d] + a.df[d]) * drag;
-                a.df[d] = 0.;
-            }
-            a.w -= lost;
-            self.evaporated += lost as f64;
-            let fix = if a.w < 0.004 {
-                a.c
-            } else {
-                a.c * (1.
-                    - (-0.0072
-                        * (0.55 + a.grain)
-                        * a.bed[2]
-                        * s.fixing as f32
-                        * (1. + s.pooling as f32 * a.w.min(2.).powi(2)))
-                    .exp())
-            };
-            a.c -= fix;
-            a.bound += fix;
-            let mass = a.bound + a.c;
-            if a.w <= 1e-6 || s.wetting == 0. {
-                a.developed = mass
-            } else {
-                // Prewetting precedes rapid film development. As the visible
-                // fraction grows, only slow absorption remains. This affects
-                // optical depth, never the water or pigment transport budget.
-                let tau = s.wetting as f32 * (0.7 + 0.6 * a.grain);
-                let rate = if s.strands {
-                    let film = ((a.w - 0.24) / 0.5).clamp(0., 1.);
-                    let fresh = (1. - a.developed / mass.max(1e-6)).clamp(0., 1.);
-                    a.hydration = (a.hydration + 15. / tau).min(1.);
-                    let open = ((a.hydration - 0.31) / 0.015).clamp(0., 1.);
-                    0.34 * (0.15 + 0.85 * open) + 38.5 * film * fresh.powi(4) * open
-                } else {
-                    1.
-                };
-                a.developed += (mass - a.developed) * (1. - (-15. * rate / tau).exp())
-            }
-            p.observe(x, y, self.clock, a.depth(a.developed, s.coating));
-            if a.w <= 1e-6 {
-                self.evaporated += a.w as f64;
-                a.w = 0.;
-                a.bound = mass;
-                a.c = 0.;
-                a.hydration = 0.;
-                a.listed = false;
-                a.flow = [0.; 2];
-            } else {
-                self.active[kept] = k;
-                kept += 1;
-            }
-        }
-        self.active.truncate(kept);
+    /// Keep the wet pixels outside `area` (x0, y0, x1, y1) still, until [`Sheet::resume`].
+    pub fn still(&mut self, area: [f64; 4]) {
+        self.water.still(area);
     }
-    /// Keep the wet pixels outside `area` (x0, y0, x1, y1) still, until [`Sheet::resume`] takes them back.
-    pub fn still(&mut self, area: [f64; 4]) -> Vec<usize> {
-        let width = self.width;
-        let inside = |k: &usize| {
-            let (x, y) = ((k % width) as f64, (k / width) as f64);
-            x >= area[0] && y >= area[1] && x <= area[2] && y <= area[3]
-        };
-        let (near, far) = std::mem::take(&mut self.active).into_iter().partition(inside);
-        self.active = near;
-        far
-    }
-    pub fn resume(&mut self, still: Vec<usize>) {
-        self.active.extend(still);
+    pub fn resume(&mut self) {
+        self.water.resume();
     }
     pub fn advance(&mut self, ms: f64, p: &mut impl Paper) {
         let target = self.time + ms.max(0.);
-        while self.clock + 15. <= target && !self.dry() {
-            self.clock += 15.;
-            let _t = profile::time(profile::Section::SheetTick);
-            self.tick(p);
-        }
+        self.run_ahead(target, p, || false);
         if self.dry() {
             self.clock = target - target % 15.;
         }
         self.time = target;
+    }
+    /// Do the ticks that fall before `target` now, until `enough` says so, and leave the sheet's time
+    /// as it is: [`Sheet::advance`] to `target` or past it then ends as if it did them itself →
+    /// whether ticks are left.
+    pub fn run_ahead(&mut self, target: f64, p: &mut impl Paper, mut enough: impl FnMut() -> bool) -> bool {
+        while self.clock + 15. <= target && !self.dry() {
+            if enough() {
+                return true;
+            }
+            self.clock += 15.;
+            let _t = profile::time(profile::Section::SheetTick);
+            self.water.tick(&self.settings, self.clock, p);
+            self.bounds = self.water.bounds;
+        }
+        false
     }
     pub fn push(&mut self, mut b: Sample, down: bool, p: &mut impl Paper, tip: &[f32]) {
         b.radius *= self.settings.width
@@ -1140,8 +925,7 @@ impl Sheet {
             film,
         } = hit;
         let s = self.settings;
-        let i = self.open(xx, yy, p);
-        let c = &mut self.cells[i];
+        let mut c = self.water.cell(xx, yy, &s, p);
         let mask = if s.strands {
             // A recessed fibre must press further to touch a valley.
             // The liquid bridge releases over a thin band of paper relief: ink
@@ -1179,6 +963,7 @@ impl Sheet {
             coverage
         };
         if da < 1e-7 {
+            self.water.mark(xx, yy, &c);
             return;
         }
         let brush = &mut self.brush;
@@ -1203,6 +988,7 @@ impl Sheet {
             * transfer;
         let (water, ink) = brush.draw(hair, level, demand);
         if water <= 0. {
+            self.water.mark(xx, yy, &c);
             return;
         }
         // An exhausted hair must not block a loaded neighbour: only ink delivered counts.
@@ -1215,7 +1001,7 @@ impl Sheet {
             ((0.13 + 0.27 * c.grain as f64) * (1. - 0.75 * (c.w as f64).min(1.)) * s.uptake
                 + s.edge * (u * u + v * v))
                 .clamp(0., 1.);
-        let release = if !c.listed {
+        let release = if !c.wet {
             0.6 * (1. - (-1.6 * water).exp()).min(0.42)
         } else {
             0.378 * da * wet
@@ -1238,13 +1024,15 @@ impl Sheet {
         }
         if s.wetting == 0. {
             c.developed = c.bound + c.c;
-            p.observe(xx, yy, self.time, c.depth(c.developed, s.coating));
         }
-        self.touch(i, xx, yy);
+        self.water.wet(xx, yy, &c);
+        self.bounds = self.water.bounds;
+        if s.wetting == 0. {
+            p.observe(xx, yy, self.time, self.pixel(xx, yy, false).1);
+        }
     }
 }
 // Glossary: Sheet owns one layer. Reservoir is one bristle segment.
-// Cell stores mobile c, fixed bound, water w and conservative flux deltas.
 
 #[cfg(test)]
 mod contact_tests {
@@ -1400,7 +1188,7 @@ mod wet_front_tests {
             assert_eq!(slow.pixel(12, 12, true), instant.pixel(12, 12, true));
         }
         assert!(slow.dry());
-        assert_eq!(slow.cells[slow.index(12, 12)].hydration, 0.);
+        assert_eq!(slow.water.cell(12, 12, &slow.settings, &Flat).hydration, 0.);
         assert_eq!(slow.pixel(12, 12, false), slow.pixel(12, 12, true));
     }
 }
@@ -1428,9 +1216,9 @@ mod strand_count_tests {
 // - Reservoir, pressure(): the ink and water a strand holds; its pressure.
 // - Brush: the strands' geometry, advance (timed as brush.advance), clump, draw (ink drawn for a demand), hold (pressure and width kept through a fast lift: grip, girth, fray; film from contact time; travel, spent and lay of the stroke).
 // - response(words, axes): pen reading to pressure and tilt.
-// - Paper (relief, factors, observe): what the sheet asks of the paper under it.
-// - Cell, depth: one pixel's wet state; how deep its ink sits.
+// - Paper (relief, factors, observe, OBSERVED): what the sheet asks of the paper under it, and tells one that listens.
 // - Sample: one pen sample.
-// - Sheet: the wet sheet: new, dry, pixel, totals, strand_profile, profile, advance (sheet.tick per step), still / resume (wet pixels away from an area wait), hold_brush (the nib's radius and canvas resolution), taper / tapered (the tuft's share of its width at the next and the last sample), lean (which way the held pen points the hairs), raised / rising (the share of the tuft still off the paper as it sets down, now and at the last sample), push (stamp.dab per sample), tick, deposit; thrown counts flung drops.
+// - Sheet: the wet sheet: new, dry, pixel, totals, bounds (every cell reached), take_changed (the cells that look different since the last call), wet_area, strand_profile, profile, advance (sheet.tick per step), run_ahead and clock (ticks done before their time comes), still / resume (wet pixels away from an area wait), hold_brush (the nib's radius and canvas resolution), taper / tapered (the tuft's share of its width at the next and the last sample), lean (which way the held pen points the hairs), raised / rising (the share of the tuft still off the paper as it sets down, now and at the last sample), push (stamp.dab per sample), deposit; thrown counts flung drops.
 // - wrap(a): an angle brought to -π..π.
+// - water: the wet cells and their ticks; Area, join, share: a box of cells, the box round two, work shared between the ticks' threads.
 // - profile: per-section timing (see profile.rs); paper: the seeded paper generator; field: the same paper without edges, a block at a time; filaments: strand tracing and splatter.

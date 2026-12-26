@@ -1,5 +1,11 @@
 package com.extemporecreare.app.components.tools
 
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.extemporecreare.app.components.debug.Profiler
 import com.extemporecreare.app.components.engine.EngineBridge
 import org.json.JSONArray
@@ -57,8 +63,8 @@ abstract class RasterStrokeTool<S : ToolSettings>(name: String, store: ToolSetti
     var live: LiveStroke? = null
         private set
 
-    /** The locked splotch's id, or `null` when the canvas isn't locked. */
-    @Volatile var locked: Long? = null
+    /** The locked splotch's id, or `null` when the canvas isn't locked (Compose state: the settings window follows it). */
+    var locked: Long? by mutableStateOf(null)
         private set
 
     /** The splotch the last stroke was kept in. */
@@ -74,7 +80,7 @@ abstract class RasterStrokeTool<S : ToolSettings>(name: String, store: ToolSetti
     /** Whether a stroke the pen has left isn't part of the document yet: its ink is drying or it is still being painted. */
     val drying: Boolean get() = unfinished.get() > if (open) 1 else 0
 
-    /** Whether the canvas should draw every frame for the stroke's wet ink to move on. */
+    /** Whether the canvas should call [passTime] every frame for the stroke's wet ink to move on. */
     val wantsFrames: Boolean get() = live != null && wetInk
 
     /** The stroke's engine work, in order, off the UI thread. */
@@ -85,6 +91,9 @@ abstract class RasterStrokeTool<S : ToolSettings>(name: String, store: ToolSetti
     private var pending: IntArray? = null
     private var dryingSince = 0L
     private var keptAt = 0L
+
+    /** Brings [dryOn] back to the worker after a while. */
+    private val later by lazy { Handler(Looper.getMainLooper()) }
 
     /** The latest fetched pixels, until the canvas takes them; a wet step is under way; what the worker reached, until [tick]. */
     private val frame = AtomicReference<Frame?>(null)
@@ -136,7 +145,7 @@ abstract class RasterStrokeTool<S : ToolSettings>(name: String, store: ToolSetti
         fetch(engine)
     }
 
-    /** The pen was lifted at [event]: a dry stroke is kept, wet ink begins to dry ([tick]). */
+    /** The pen was lifted at [event]: a dry stroke is kept, wet ink begins to dry ([passTime]). */
     private fun release(engine: EngineBridge, event: ToolPointer) = worker.execute {
         if (painting == null) return@execute
         val failed = paintTo(engine, event).error
@@ -145,7 +154,7 @@ abstract class RasterStrokeTool<S : ToolSettings>(name: String, store: ToolSetti
                 failed?.let { post(Event.Failed(it)) }
                 // No points: the pen is up, and the taper it held back is painted.
                 EngineAnswer(engine.paintAdd("[]")).okObject?.optJSONArray("painted")?.let { r -> markDirty(IntArray(4) { r.optInt(it) }) }
-                dryingSince = android.os.SystemClock.uptimeMillis()
+                dryingSince = SystemClock.uptimeMillis()
                 fetch(engine)
             }
             failed != null -> cancelNow(engine, failed)
@@ -175,20 +184,27 @@ abstract class RasterStrokeTool<S : ToolSettings>(name: String, store: ToolSetti
     fun takeFrame(): Frame? = if (frame.get()?.of === live) frame.getAndSet(null) else null
 
     /**
-     * Take in what the worker reached, and let time pass for the stroke's wet ink, at [now] (ms of
-     * uptime): its ink moves on, and once dry (or after [MAX_DRYING_MS]) the stroke is kept → the
-     * result of a stroke that ended or a dab that failed, or `null`. One result a call: the canvas
-     * draws a stroke that ended before the next one shows.
+     * Take in what the worker reached, before a frame is drawn → the result of a stroke that ended or
+     * a dab that failed, or `null`. One result a call: the canvas draws a stroke that ended before the
+     * next one shows.
      */
-    fun tick(engine: EngineBridge, now: Long): ToolResult? {
+    fun tick(): ToolResult? {
         while (true) {
             val reached = take(events.poll() ?: break) ?: continue
             if (events.isNotEmpty()) onFrame?.invoke()
             return reached
         }
-        if (live == null || !wetInk) return null
+        return null
+    }
+
+    /**
+     * Let time pass for the stroke's wet ink at [now] (ms of uptime): its ink moves on, and once dry
+     * (or after [MAX_DRYING_MS]) the stroke is kept. The worker calls [onFrame] when that gave new pixels.
+     */
+    fun passTime(engine: EngineBridge, now: Long) {
+        if (!wantsFrames) return
         // One step at a time on the worker, over the time since the last one began.
-        if (!stepping.compareAndSet(false, true)) return null
+        if (!stepping.compareAndSet(false, true)) return
         val ms = if (lastTick == 0L) 0L else (now - lastTick).coerceIn(0L, 100L)
         lastTick = now
         val queued = System.nanoTime()
@@ -198,12 +214,11 @@ abstract class RasterStrokeTool<S : ToolSettings>(name: String, store: ToolSetti
                 Profiler.record("worker.stepWait", System.nanoTime() - queued)
                 val answer = EngineAnswer(Profiler.time("worker.step") { engine.paintStep(ms.toDouble()) }).okObject ?: return@execute
                 answer.optJSONArray("painted")?.let { r -> markDirty(IntArray(4) { r.optInt(it) }) }
-                if (dryingSince > 0 && (answer.optBoolean("dry") || android.os.SystemClock.uptimeMillis() - dryingSince > MAX_DRYING_MS)) finishNow(engine) else fetch(engine)
+                if (dryingSince > 0 && (answer.optBoolean("dry") || SystemClock.uptimeMillis() - dryingSince > MAX_DRYING_MS)) finishNow(engine) else fetch(engine)
             } finally {
                 stepping.set(false)
             }
         }
-        return null
     }
 
     /** UI thread: take in one [event] → the result to show, or `null`. */
@@ -317,11 +332,30 @@ abstract class RasterStrokeTool<S : ToolSettings>(name: String, store: ToolSetti
     /** Worker only: keep the stroke in its splotch, one undo step. */
     private fun finishNow(engine: EngineBridge) {
         val answer = EngineAnswer(Profiler.time("worker.end") { engine.paintEnd() })
-        keptAt = android.os.SystemClock.uptimeMillis()
+        keptAt = SystemClock.uptimeMillis()
         val ok = answer.okObject ?: return ended(ToolResult.failed(answer.error ?: "can't keep the brush stroke"))
         lastSplotch = ok.optLong("id")
         val created = if (ok.optBoolean("created")) JSONArray().put(ok.optLong("id")) else JSONArray()
         ended(ToolResult(created = created, changed = true))
+        if (wetInk) dryOn(engine)
+    }
+
+    /**
+     * Worker only: between strokes the kept ink dries on, a few milliseconds of work at a time with
+     * the worker free between them, so that a new stroke needn't first make up the whole pause.
+     */
+    private fun dryOn(engine: EngineBridge) {
+        if (unfinished.get() > 0 || engine.isClosed) return
+        val text = try {
+            Profiler.time("worker.dry") { engine.paintDry((SystemClock.uptimeMillis() - keptAt).toDouble()) }
+        } catch (_: IllegalStateException) {
+            // The session was closed meanwhile.
+            return
+        }
+        val answer = EngineAnswer(text).okObject ?: return
+        if (answer.optBoolean("dry")) return
+        val kept = keptAt
+        later.postDelayed({ worker.execute { if (kept == keptAt) dryOn(engine) } }, if (answer.optBoolean("more")) DRY_REST_MS else DRY_WAIT_MS)
     }
 
     /** Worker only: drop the stroke, for [error] if there is one. */
@@ -342,6 +376,10 @@ abstract class RasterStrokeTool<S : ToolSettings>(name: String, store: ToolSetti
     companion object {
         /** The longest a stroke dries live after release before it is kept (ms). */
         const val MAX_DRYING_MS = 4000L
+
+        /** The rest between two slices of a pause's drying, and the wait once it has caught up with the pause (ms). */
+        const val DRY_REST_MS = 4L
+        const val DRY_WAIT_MS = 100L
     }
 }
 
@@ -353,16 +391,17 @@ abstract class RasterStrokeTool<S : ToolSettings>(name: String, store: ToolSetti
 // - Event (Began, Ended, Failed), events, post(event), take(event), drain(): what the worker reached, handed to the UI thread in order; take in one, or all as one result.
 // - painting, pending, fetch(engine), frame, takeFrame(), onFrame: the worker's stroke and its pixels painted since the last fetch; the newest fetched pixels for the canvas; the worker's redraw call.
 // - stepping: a wet step under way. dryingSince, keptAt: when the worker's stroke began to dry, and when the last one was kept.
+// - dryOn(engine), later, DRY_REST_MS, DRY_WAIT_MS: between strokes the kept ink dries on in slices on the worker, 4 ms apart, or 100 ms once it has caught up.
 // - ended(result): the worker's stroke is over.
-// - Profiler sections: worker.begin, worker.add, worker.step (and worker.stepWait, its time queued), worker.pixels, worker.end.
+// - Profiler sections: worker.begin, worker.add, worker.step (and worker.stepWait, its time queued), worker.dry, worker.pixels, worker.end.
 // - live: the stroke being painted, for the canvas (UI thread).
 // - open, unfinished, drying: the pen is down; strokes begun and not ended; whether a stroke the pen left isn't in the document yet.
-// - locked: the locked splotch's id, or null.
+// - locked: the locked splotch's id, or null, as Compose state.
 // - lastSplotch: the splotch the last stroke was kept in.
 // - engineToolId(): "hand" (gets no input).
 // - pointer(engine, event, viewJson): start, paint and keep the stroke, all queued on the worker (wet ink dries live first; a new stroke keeps one still drying).
-// - lastTick, wantsFrames: when the wet ink last moved on, and whether the canvas should draw every frame.
-// - tick(engine, now): take in what the worker reached, one result a call; one wet step at a time on the worker. settle(engine): keep the strokes the pen has left now.
+// - lastTick, wantsFrames: when the wet ink last moved on, and whether the canvas should let time pass every frame.
+// - tick(): take in what the worker reached, one result a call. passTime(engine, now): one wet step at a time on the worker. settle(engine): keep the strokes the pen has left now.
 // - markDirty(now): pixels join the area to fetch. MAX_DRYING_MS: the longest live drying, 4 s.
 // - deactivate(engine): keep a drying stroke, drop one left open.
 // - setLocked(on): lock the splotch painted last as the canvas, or unlock.

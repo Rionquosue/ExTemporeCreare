@@ -38,10 +38,11 @@ Ex-Tempore Creare: a tablet-first Android art app.
    - `app/` is the Gradle module.
 3. **Bridge:** `components/engine/EngineBridge.kt` calls the Rust bridge. Answers are JSON, either `{"ok": …}` or `{"error": {"kind", "message"}}`.
 
-## State (2026-12-25)
+## State (2026-12-26)
 
 The wet ink work (item 1) is pushed to `inkflow`, everything else to `beta`. In order, the most recent work:
 
+1. Performance: the ink simulation, Pencil, Colored Pencil and Cutout are faster with the same pixels; the canvas and the thumbnails are made again only when something in them changed; tool settings no longer raise the document's revision; decoded images have a memory limit; two-finger gestures on the reference board no longer start with a jump. The engine's output is proven identical. On the emulator only the start and a set of fixed strokes were run; the full test and the repeated measurements are still to do.
 1. UI review of every menu and page against a pass/fail list, with the quick failures fixed: targets at least 44 dp, dark menus and dialogs, readable labels, names whole at 200 % text, panels and windows that don't cover each other, Export Settings' numbers and slices, and the reference board's image menu, embedding and access to its file after a restart. What still fails waits for the owner (new elements, accessibility).
 1. Save keeps the document's file and name; only Save as and a new document ask for one.
 1. Live raster strokes run on a worker thread and hold only what the stroke adds, so nothing pulses or vanishes while strokes dry. A new stroke goes on top of the layer's objects, in a new splotch when the last one isn't on top. Lock canvas and the last splotch are forgotten when the document changes.

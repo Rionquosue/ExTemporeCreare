@@ -283,8 +283,9 @@ pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBrid
     1
 }
 
-/// A Layers panel row's thumbnail (`panels::thumbnail`), `size` pixels square, into a direct byte
-/// buffer of at least `size` × `size` × 4 bytes → whether it was filled.
+/// A Layers panel row's thumbnail (`panels::fresh_thumbnail`), `size` pixels square, into a direct
+/// byte buffer of at least `size` × `size` × 4 bytes → 1 when it was filled, 2 when the picture is the
+/// last call's (only when `kept`: the caller still has that), 0 when there is nothing to show.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBridge_nativeThumbnail(
     env: JNIEnv,
@@ -292,10 +293,15 @@ pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBrid
     handle: jlong,
     id: jlong,
     size: jint,
+    kept: jboolean,
     out: JByteBuffer,
-) -> jboolean {
+) -> jint {
     let (Ok(id), Ok(size)) = (u64::try_from(id), u32::try_from(size)) else { return 0 };
-    let Some(pixels) = crate::panels::thumbnail(handle, id, size) else { return 0 };
+    let pixels = match crate::panels::fresh_thumbnail(handle, id, size, kept != 0) {
+        crate::panels::Thumbnail::Nothing => return 0,
+        crate::panels::Thumbnail::Same => return 2,
+        crate::panels::Thumbnail::Made(pixels) => pixels,
+    };
     let (Ok(addr), Ok(cap)) = (env.get_direct_buffer_address(&out), env.get_direct_buffer_capacity(&out)) else { return 0 };
     if addr.is_null() || cap < pixels.len() {
         return 0;
@@ -305,6 +311,30 @@ pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBrid
     let dest = unsafe { std::slice::from_raw_parts_mut(addr, pixels.len()) };
     dest.copy_from_slice(&pixels);
     1
+}
+
+/// Remember the document as it is now (`calls::mark`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBridge_nativeMark(_env: JNIEnv, _class: JClass, handle: jlong) {
+    calls::mark(handle);
+}
+
+/// Whether the document has changed since `nativeMark` (`calls::changed_since_mark`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBridge_nativeChangedSinceMark(_env: JNIEnv, _class: JClass, handle: jlong) -> jboolean {
+    jboolean::from(calls::changed_since_mark(handle))
+}
+
+/// The most bytes of decoded images the renderers keep.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBridge_nativeSetImageBudget(_env: JNIEnv, _class: JClass, bytes: jlong) {
+    vectorcraft_render::set_image_cache_budget(usize::try_from(bytes).unwrap_or(0));
+}
+
+/// Drop decoded images down to `bytes`, the least recently used first.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBridge_nativeTrimImages(_env: JNIEnv, _class: JClass, bytes: jlong) {
+    vectorcraft_render::trim_image_cache(usize::try_from(bytes).unwrap_or(0));
 }
 
 #[unsafe(no_mangle)]
@@ -370,6 +400,12 @@ pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBrid
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBridge_nativePaintStep(mut env: JNIEnv, _class: JClass, handle: jlong, ms: jdouble) -> jstring {
     let out = paint::step(handle, ms);
+    jtext(&mut env, &out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBridge_nativePaintDry(mut env: JNIEnv, _class: JClass, handle: jlong, ms: jdouble) -> jstring {
+    let out = paint::dry(handle, ms);
     jtext(&mut env, &out)
 }
 
@@ -460,12 +496,14 @@ pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBrid
 // - `..._nativeState`: canvas mode, artboards and selection for the app's tools → JSON answer.
 // - `..._nativeOverlays`: what the active tool draws over the canvas → JSON answer.
 // - `..._nativeRender`: render a region of the active document into a direct byte buffer.
-// - `..._nativePaintBegin`, `..._nativePaintAdd`, `..._nativePaintStep`, `..._nativePaintEnd`, `..._nativePaintCancel`: `paint::begin`, `add`, `step`, `end`, `cancel` → JSON answer.
+// - `..._nativePaintBegin`, `..._nativePaintAdd`, `..._nativePaintStep`, `..._nativePaintDry`, `..._nativePaintEnd`, `..._nativePaintCancel`: `paint::begin`, `add`, `step`, `dry`, `end`, `cancel` → JSON answer.
 // - `..._nativeNewDocument`, `..._nativeView`, `..._nativeSetView`: `documents::new_document`, `view`, `set_view` → JSON answer.
 // - `..._nativeDocuments`: `documents::documents` → JSON answer.
 // - `..._nativeSetHistoryBudget`: `documents::set_history_budget` → JSON answer.
 // - `..._nativeLayers`: `panels::layers` → JSON answer.
-// - `..._nativeThumbnail`: `panels::thumbnail` into a direct byte buffer.
+// - `..._nativeThumbnail`: `panels::fresh_thumbnail` into a direct byte buffer → 0 nothing to show, 1 made, 2 the same as last time.
+// - `..._nativeMark`, `..._nativeChangedSinceMark`: `calls::mark`, `calls::changed_since_mark`.
+// - `..._nativeSetImageBudget`, `..._nativeTrimImages`: the most memory decoded images may keep, and drop them down to a size (`vectorcraft_render`).
 // - `..._nativePaintDefaults`, `..._nativeSetPaintDefaults`: `colors::paint_defaults`, `set_paint_defaults` → JSON answer.
 // - `..._nativePaintPixels`: the live Brush stroke's layer over a splotch region into a direct byte buffer.
 // - `..._nativeOpen`: open a copied file with its URI as the path → JSON answer.

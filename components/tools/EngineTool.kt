@@ -1,5 +1,8 @@
 package com.extemporecreare.app.components.tools
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.extemporecreare.app.components.engine.EngineBridge
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,8 +18,8 @@ abstract class EngineTool<S : ToolSettings>(
     read: (JSONObject) -> S,
 ) : CanvasTool {
 
-    /** The tool's settings. */
-    var settings: S = read(store.load(name))
+    /** The tool's settings (Compose state: what shows them follows them). */
+    var settings: S by mutableStateOf(read(store.load(name)))
         private set
 
     /** Whether the tool is the active one. */
@@ -62,7 +65,7 @@ abstract class EngineTool<S : ToolSettings>(
 
 // GLOSSARY
 // - EngineTool: a dial tool built on an engine tool, with saved settings.
-// - settings: the tool's settings.
+// - settings: the tool's settings, as Compose state.
 // - isActive: whether the tool is active.
 // - engineToolId(): the engine tool the settings use.
 // - pushSettings(engine): give the engine tool the app's settings.

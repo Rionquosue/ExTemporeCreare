@@ -63,7 +63,8 @@ pub fn execute(handle: i64, command: &str, params: &str) -> String {
 /// "created": [ids], "changed": bool}`. On a release the tool's edit is applied before answering (a
 /// tool may compute it on another thread), `created` lists the outermost objects added to the
 /// document since the press, which the app's tools finish (stroke weight, feather), and `changed`
-/// tells whether the gesture changed the document at all; empty and false on other events.
+/// tells whether the gesture changed the document at all; on a press `changed` tells whether the
+/// press itself did, and both are empty and false on other events.
 pub fn pointer(handle: i64, event: &str, view: &str) -> String {
     guarded(handle, |b| {
         let ev: PointerEvent = serde_json::from_str(event).map_err(|e| format!("event: {e}"))?;
@@ -80,16 +81,16 @@ pub fn pointer(handle: i64, event: &str, view: &str) -> String {
         }
         let mut rs = b.session.pointer(&ev, view_info(view)).map_err(engine_error)?;
         let mut created = Vec::new();
-        let mut changed = false;
+        // An edit replaces the document the press kept a reference to; a press may make one itself.
+        let edited = |b: &sessions::Bridge| b.gesture_doc.as_ref().zip(b.session.doc().ok()).is_some_and(|(before, st)| !std::sync::Arc::ptr_eq(before, &st.doc));
+        let mut changed = ev.kind == PointerKind::Down && edited(b);
         if ev.kind == PointerKind::Up {
             rs.extend(b.session.finish_tool_edit().map_err(engine_error)?);
             if let Some(ids) = b.gesture_ids.take() {
                 created = created_ids(b, &ids);
             }
-            // An edit replaces the document the press kept a reference to.
-            if let (Some(before), Ok(st)) = (b.gesture_doc.take(), b.session.doc()) {
-                changed = !std::sync::Arc::ptr_eq(&before, &st.doc);
-            }
+            changed = edited(b);
+            b.gesture_doc = None;
         }
         Ok(json!({ "requests": ui_requests(&rs), "created": created, "changed": changed }))
     })
@@ -194,6 +195,23 @@ pub fn select_tool(handle: i64, id: &str, view: &str) -> String {
         b.session.select_tool(id, view_info(view)).map_err(engine_error)?;
         Ok(json!({ "tool": b.session.tool_id() }))
     })
+}
+
+/// Remember the active document as it is now, for [`changed_since_mark`].
+pub fn mark(handle: i64) {
+    sessions::with(handle, |b| b.marked_doc = b.session.doc().ok().map(|st| st.doc.clone()));
+}
+
+/// Whether the active document has been edited, or is another one, since [`mark`] (which this ends).
+pub fn changed_since_mark(handle: i64) -> bool {
+    sessions::with(handle, |b| {
+        let before = b.marked_doc.take();
+        match (before, b.session.doc().ok()) {
+            (Some(before), Some(st)) => !std::sync::Arc::ptr_eq(&before, &st.doc),
+            (before, now) => before.is_some() || now.is_some(),
+        }
+    })
+    .unwrap_or(false)
 }
 
 /// The pixels of the active document's region at (`x`, `y`) document points, `width` × `height`
@@ -379,7 +397,7 @@ mod tests {
 // - `guarded`: run a call on a session with panics caught. `guarded_stroke`: the same on its live stroke. `caught`: their answer, a panic as an error.
 // - `engine_error`: an engine error's message.
 // - `execute`: run an engine command with JSON params.
-// - `pointer`: feed a pointer event to the active tool; on release, reports the objects the gesture added and whether it changed the document.
+// - `pointer`: feed a pointer event to the active tool; on a press, reports whether that changed the document; on release, reports the objects the gesture added and whether it changed the document.
 // - `node_ids`: the ids of every object of the active document.
 // - `created_ids`: the outermost objects added since a set of ids was taken.
 // - `tool_options`: the active tool's options.
@@ -387,5 +405,6 @@ mod tests {
 // - `state`: canvas mode, artboards, selection and selected images, for the app's tools.
 // - `overlays`: what the active tool draws over the canvas.
 // - `select_tool`: make a tool active.
+// - `mark`, `changed_since_mark`: remember the active document; whether it has been edited or replaced since.
 // - `render`: premultiplied RGBA pixels of a region of the active document (`RENDERER`: one renderer per thread).
 // - `set_presets_root`: set the built-in presets folder.

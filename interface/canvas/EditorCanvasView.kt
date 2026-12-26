@@ -34,8 +34,10 @@ import com.extemporecreare.app.components.tools.RasterStrokeTool
 import com.extemporecreare.app.tools.crop.CropTool
 import com.extemporecreare.app.tools.export.ExportTool
 import com.extemporecreare.app.ui.editor.EditorState
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
@@ -62,6 +64,26 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 
     /** A render is under way. */
     private var rendering = false
+
+    /**
+     * Kept for the next render: the worker's pixel buffer (worker only), and the bitmap of the render
+     * before the last. [retired] is one the canvas has stopped drawing; it is [spare] a frame later,
+     * when no frame on its way to the screen shows it any more.
+     */
+    private var pixels: ByteBuffer? = null
+    private var retired: Bitmap? = null
+    private val spare = AtomicReference<Bitmap?>(null)
+
+    /** The tools' state as last followed, and what a raster tool's worker calls when there is more to draw. */
+    private var followedTools = -1
+    private val redraw: () -> Unit = { postInvalidateOnAnimation() }
+
+    /** While the Ink Brush's wet ink moves, lets time pass for it every frame; the canvas is drawn again only for new pixels. */
+    private var pumping = false
+    private val pump = Runnable {
+        pumping = false
+        if (isAttachedToWindow && windowVisibility == VISIBLE) moveInk()
+    }
 
     /** The renders' worker thread, and the main thread's handler. */
     private val worker = Executors.newSingleThreadExecutor()
@@ -124,8 +146,12 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
     /** Draws the canvas in greyscale; null for colour. */
     private var greyPaint: Paint? = null
 
-    /** Follow the editor: refresh when the [revision] or [camera] the screen holds moved on, or the view turned [grey] or back. */
-    fun follow(revision: Int, camera: Camera, grey: Boolean) {
+    /** Follow the editor: refresh when the [revision] or [camera] the screen holds moved on, draw again when the tools' state ([tools]) did, or the view turned [grey] or back. */
+    fun follow(revision: Int, tools: Int, camera: Camera, grey: Boolean) {
+        if (tools != followedTools) {
+            followedTools = tools
+            invalidate()
+        }
         if (grey != (greyPaint != null)) {
             greyPaint = if (grey) Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }) } else null
             invalidate()
@@ -158,15 +184,17 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
             val scale = cam.zoom * quality
             val rw = kotlin.math.ceil(v[2] * scale).toInt().coerceAtLeast(1)
             val rh = kotlin.math.ceil(v[3] * scale).toInt().coerceAtLeast(1)
-            val buffer = EngineBridge.renderBuffer(rw, rh)
+            val bytes = rw.toLong() * rh * 4
+            val buffer = pixels?.takeIf { it.capacity() in bytes..bytes * KEPT_MOST } ?: EngineBridge.renderBuffer(rw, rh).also { pixels = it }
             val ok = Profiler.time("render.engine") { state.engine.render(v[0], v[1], rw, rh, scale, buffer) }
-            val bmp = if (ok) Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888).also { buffer.rewind(); it.copyPixelsFromBuffer(buffer) } else null
+            val bmp = if (ok) bitmapOf(rw, rh, bytes).also { buffer.rewind(); it.copyPixelsFromBuffer(buffer) } else null
             val ms = (System.nanoTime() - started) / 1_000_000
             main.post {
                 rendering = false
                 state.renderMs = ms
                 DebugMode.log("render", "${bmp?.width}×${bmp?.height} at zoom ${cam.zoom}, rotation ${cam.rotation} in $ms ms (revision $rev)")
                 if (bmp != null) {
+                    retired = rendered
                     rendered = bmp
                     renderedCamera = cam
                     renderedRevision = rev
@@ -176,12 +204,31 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         }
     }
 
+    /** Worker only: a bitmap of [w] × [h] pixels ([bytes]), the [spare] one when it is large enough (and not far too large). */
+    private fun bitmapOf(w: Int, h: Int, bytes: Long): Bitmap {
+        val kept = spare.getAndSet(null)?.takeIf { it.allocationByteCount in bytes..bytes * KEPT_MOST }
+        return kept?.apply { reconfigure(w, h, Bitmap.Config.ARGB_8888) } ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    /** While wet ink moves: let time pass for it now, and again next frame. */
+    private fun moveInk() {
+        if (pumping || !state.inkMoves) return
+        Profiler.time("ui.passTime") { state.passTime(android.os.SystemClock.uptimeMillis()) }
+        pumping = true
+        postOnAnimation(pump)
+    }
+
     override fun onDraw(canvas: Canvas) {
         val started = if (Profiler.enabled) System.nanoTime() else 0L
         Profiler.strokeLive = (state.activeTool as? RasterStrokeTool<*>)?.live != null
-        // The worker redraws the canvas when it has more; wet ink moves on with time, and a stroke that has dried is kept.
-        (state.activeTool as? RasterStrokeTool<*>)?.onFrame = { postInvalidateOnAnimation() }
-        Profiler.time("ui.tickTools") { state.tickTools(android.os.SystemClock.uptimeMillis()) }
+        // The worker redraws the canvas when it has more; wet ink moves on with time.
+        (state.activeTool as? RasterStrokeTool<*>)?.onFrame = redraw
+        Profiler.time("ui.tickTools") { state.tickTools() }
+        moveInk()
+        retired?.let { old ->
+            retired = null
+            postOnAnimation { spare.set(old) }
+        }
         // The workspace colour stays inside the view, off the system bars.
         canvas.clipRect(0, 0, width, height)
         val grey = greyPaint?.let { canvas.saveLayer(null, it) }
@@ -212,8 +259,6 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         heldPath?.let { drawPath(canvas, it, cam) }
         grey?.let { canvas.restoreToCount(it) }
         drawPicked(canvas)
-        // While the Ink Brush's wet ink moves, draw again next frame.
-        if ((state.activeTool as? RasterStrokeTool<*>)?.wantsFrames == true) postInvalidateOnAnimation()
     }
 
     /** The last render's bitmap pixels, made for camera [rc] → document points → the screen now. */
@@ -405,7 +450,9 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
                 touch = Touch.NONE
             }
         }
-        refresh()
+        // A raster stroke's new pixels redraw the canvas when its worker has them, not the pen's moves.
+        val painting = action == MotionEvent.ACTION_MOVE && (touch == Touch.DRAW || touch == Touch.ERASE) && held.isEmpty() && state.activeTool is RasterStrokeTool<*>
+        if (!painting || renderedCamera != state.camera || renderedRevision != state.revision) refresh()
         return true
     }
 
@@ -663,6 +710,8 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         dropHeld()
+        removeCallbacks(pump)
+        pumping = false
         worker.shutdown()
     }
 
@@ -697,6 +746,9 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
         private const val PEN_BUTTONS = MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY
         private val SPEN_ACTIONS = mapOf(211 to MotionEvent.ACTION_DOWN, 212 to MotionEvent.ACTION_UP, 213 to MotionEvent.ACTION_MOVE, 214 to MotionEvent.ACTION_CANCEL)
 
+        /** A kept buffer or bitmap is used again for a render that needs at least this part of it (one in …). */
+        private const val KEPT_MOST = 4L
+
         /** A live stroke tile's side, in splotch pixels. */
         private const val TILE = 256
     }
@@ -705,6 +757,8 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 // GLOSSARY
 // - EditorCanvasView: the artwork canvas view: renders, draws tool feedback, routes touch to the tool or navigation.
 // - rendered, renderedCamera, renderedRevision, rendering: the last render and whether one is under way.
+// - pixels, retired, spare, bitmapOf(w, h, bytes), KEPT_MOST: the last renders' buffer and bitmap, used again when they are large enough and at most four times too large.
+// - moveInk(), pump, pumping: time for wet ink every frame while it moves, without drawing. redraw: what a raster tool's worker calls.
 // - worker, main: the render thread and the main thread's handler.
 // - liveTiles, liveFor: the Brush's live stroke tiles and its stroke. LiveTiles: a splotch as 256-pixel tiles with a one-pixel apron; paint(part, x, y), draw(canvas, dst, paint). livePath: a path tool's stroke in progress.
 // - holdEnded(): hold a raster stroke that just ended, before the held ones are drawn.
@@ -712,11 +766,11 @@ class EditorCanvasView(context: Context, private val state: EditorState) : View(
 // - touch, pointer, lastX, lastY, navigating, turned: what the current touch does (Touch), its pointer, two fingers' last pose and their own turn.
 // - tapping, landed, mostFingers, touchCamera, held, release, slop: telling a tap from a stroke. quality: rendered pixels per screen pixel.
 // - picking, pickPaint, Picked: the colour being picked. renderMatrix(rc): the render's pixels → the screen.
-// - follow(revision, camera, grey): refresh when the editor moved on. greyPaint: the greyscale view's paint.
+// - follow(revision, tools, camera, grey), followedTools: refresh when the editor moved on, draw again when the tools did. greyPaint: the greyscale view's paint.
 // - refresh(): render again if needed and redraw.
 // - render(): render the document on the worker thread.
-// - onDraw: time for the tools (wet ink), the render moved to the camera, the live stroke, the Crop box, Export slices, overlays; every frame while wet ink moves.
-// - Profiler sections: ui.tickTools, ui.liveStroke (onDraw), render.engine (render worker); onDraw sets Profiler.strokeLive while a Brush stroke is live.
+// - onDraw: what the raster tool's worker reached, the render moved to the camera, the live stroke, the Crop box, Export slices, overlays; only when something shown has changed.
+// - Profiler sections: ui.tickTools, ui.liveStroke (onDraw), ui.passTime (moveInk), render.engine (render worker); onDraw sets Profiler.strokeLive while a Brush stroke is live.
 // - drawLiveStroke(canvas, cam): copy the stroke's newest worker pixels in and draw its splotch; hold it when it ends.
 // - followLivePath(): the active tool's stroke in progress; hold one that just ended. drawPath(canvas, path, cam): a live path in the primary colour. drawHeld(canvas, cam): a held stroke until its render arrives.
 // - drawSlices(canvas, cam, tool): the Export tool's slices and boxes, over its grid.

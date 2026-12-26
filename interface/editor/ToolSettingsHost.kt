@@ -35,7 +35,7 @@ fun ToolSettingsHost(state: EditorState, requestSave: () -> Unit) {
         is PenTool -> PenToolSettingsPanel(tool, state.engine, show)
         is FillTool -> FillToolSettingsPanel(tool, state.engine, show)
         is ShapesTool -> ShapesToolSettingsPanel(tool, state.engine, show)
-        is CropTool -> CropToolSettingsPanel(tool, state.engine, state.viewJson(), { state.show(it); state.touched() }, requestSave)
+        is CropTool -> CropToolSettingsPanel(tool, state.engine, state::viewJson, { state.show(it); state.touched() }, requestSave)
         else -> {}
     }
 }

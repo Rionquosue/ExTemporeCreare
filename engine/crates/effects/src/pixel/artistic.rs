@@ -11,7 +11,7 @@ use super::brushstrokes::{LEFT, RIGHT, Smear, TONE_SOFTNESS, mix, streak, stroke
 use super::edges::sobel;
 use super::pixelate::{Around, Place, Soft, cell, point_in, rand, value_noise};
 use super::texture::{self, Light, Texture, Tones, luma, premultiply, smooth_noise, straight, texturizer};
-use super::{PixelSpace, blur_plane, pick};
+use super::{PixelSpace, blur_plane, blur_planes, each_row, pick};
 use vectorcraft_geom::{Point, Vec2};
 
 const SALT_DRY: u64 = 264;
@@ -203,12 +203,13 @@ pub(super) fn film_grain(px: &mut [[u8; 4]], w: usize, h: usize, space: &PixelSp
 /// `sigma` pixels: each divided by the softened coverage, so transparency doesn't darken edges.
 fn soften(planes: &mut [Vec<f32>], alpha: &[f32], w: usize, h: usize, sigma: f64) {
     let mut a = alpha.to_vec();
-    blur_plane(&mut a, w, h, sigma);
-    for plane in planes {
+    for plane in planes.iter_mut() {
         for (v, c) in plane.iter_mut().zip(alpha) {
             *v *= c;
         }
-        blur_plane(plane, w, h, sigma);
+    }
+    blur_planes(&mut planes.iter_mut().chain([&mut a]).collect::<Vec<_>>(), w, h, sigma);
+    for plane in planes {
         for (v, c) in plane.iter_mut().zip(&a) {
             *v = if *c > 1e-4 { (*v / c).clamp(0.0, 1.0) } else { 0.0 };
         }
@@ -249,7 +250,7 @@ pub(super) fn colored_pencil(px: &mut [[u8; 4]], w: usize, h: usize, space: &Pix
         *e = (s / 4.0).min(1.0);
     }
     let spacing = (0.35 * width).max(1.0);
-    place.each(px, |x, y, p| {
+    let drawn = |x: usize, y: usize, p: &mut [u8; 4]| {
         if p[3] == 0 {
             return;
         }
@@ -267,7 +268,8 @@ pub(super) fn colored_pencil(px: &mut [[u8; 4]], w: usize, h: usize, space: &Pix
         let lift = paper_lift * (1.0 - luma(c)) * 0.35;
         let c = c.map(|v| (v * (1.0 - ink * 0.45) + lift * (1.0 - v)).clamp(0.0, 1.0));
         *p = premultiply(c, f32::from(p[3]) / 255.0);
-    });
+    };
+    each_row(px, w, |y, row| row.iter_mut().enumerate().for_each(|(x, p)| drawn(x, y, p)));
 }
 
 /// Cutout: the object as flat pieces of coloured paper. Its colours, softened as `simplicity`
@@ -286,11 +288,13 @@ pub(super) fn cutout(px: &mut [[u8; 4]], w: usize, h: usize, space: &PixelSpace,
     soften(&mut colour, &alpha, w, h, sigma);
     let at = |k: usize| [0, 1, 2].map(|i| colour[i].get(k).copied().unwrap_or(0.0));
     let piece = |c: [f32; 3]| c.iter().fold(0, |n, v| n * levels + ((v * levels as f32) as usize).min(levels - 1));
+    let mut pieces = vec![0u16; px.len()];
+    each_row(&mut pieces, w, |y, row| row.iter_mut().enumerate().for_each(|(x, n)| *n = piece(at(y * w + x)) as u16));
     // Each piece's colour: the coverage-weighted mean of the softened colours in it.
     let mut sums = vec![[0.0f64; 4]; levels * levels * levels];
-    for (k, a) in alpha.iter().enumerate() {
+    for (k, (a, n)) in alpha.iter().zip(&pieces).enumerate() {
         let c = at(k);
-        let Some(sum) = sums.get_mut(piece(c)) else { continue };
+        let Some(sum) = sums.get_mut(usize::from(*n)) else { continue };
         for (s, v) in sum.iter_mut().zip(c) {
             *s += f64::from(v * a);
         }
@@ -309,11 +313,11 @@ pub(super) fn cutout(px: &mut [[u8; 4]], w: usize, h: usize, space: &PixelSpace,
             large.iter().min_by(|a, b| far(a).total_cmp(&far(b))).copied()
         })
         .collect();
-    for (k, p) in px.iter_mut().enumerate() {
+    for (p, n) in px.iter_mut().zip(&pieces) {
         if p[3] == 0 {
             continue;
         }
-        if let Some(Some(c)) = paint.get(piece(at(k))) {
+        if let Some(Some(c)) = paint.get(usize::from(*n)) {
             *p = premultiply(*c, f32::from(p[3]) / 255.0);
         }
     }

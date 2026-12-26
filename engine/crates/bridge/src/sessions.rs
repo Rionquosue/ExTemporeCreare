@@ -8,14 +8,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 use vectorcraft_engine::Session;
 
 /// One open engine session, with the save it is waiting to finish ([`crate::files::save`]), the
-/// objects and the document the pointer's last press found ([`crate::calls::pointer`]), and the last
-/// painted splotch's decoded pixels ([`crate::paint`]).
+/// objects and the document the pointer's last press found ([`crate::calls::pointer`]), the last
+/// painted splotch's decoded pixels ([`crate::paint`]), what each row's last thumbnail was made of
+/// ([`crate::panels::fresh_thumbnail`]), and the document [`crate::calls::mark`] remembered.
 pub struct Bridge {
     pub session: Session,
     pub pending: Option<crate::files::PendingSave>,
     pub gesture_ids: Option<std::collections::HashSet<u64>>,
     pub gesture_doc: Option<Arc<vectorcraft_doc::Document>>,
     pub splotch_cache: Option<vectorcraft_engine::cmd::rasterpaint::Decoded>,
+    pub marked_doc: Option<Arc<vectorcraft_doc::Document>>,
+    pub thumbnails: HashMap<u64, crate::panels::Shown>,
 }
 
 /// The Brush stroke being painted ([`crate::paint`]).
@@ -39,7 +42,7 @@ fn table() -> &'static Mutex<HashMap<i64, Open>> {
 /// Open a new session; returns its handle.
 pub fn create() -> i64 {
     let handle = NEXT.fetch_add(1, Ordering::Relaxed);
-    let bridge = Bridge { session: Session::new(), pending: None, gesture_ids: None, gesture_doc: None, splotch_cache: None };
+    let bridge = Bridge { session: Session::new(), pending: None, gesture_ids: None, gesture_doc: None, splotch_cache: None, marked_doc: None, thumbnails: HashMap::new() };
     table().lock().unwrap_or_else(|e| e.into_inner()).insert(handle, Open { bridge: Arc::new(Mutex::new(bridge)), stroke: Arc::default() });
     handle
 }
@@ -65,7 +68,7 @@ pub fn with_stroke<T>(handle: i64, f: impl FnOnce(&mut Live) -> T) -> Option<T> 
 }
 
 // GLOSSARY
-// - `Bridge`: one open engine session and its pending save.
+// - `Bridge`: one open engine session and its pending save; `marked_doc`: the document `calls::mark` remembered; `thumbnails`: what each row's last one was made of.
 // - `Live`: the Brush stroke being painted. `Open`: a session and its stroke, each under its own lock.
 // - `NEXT`: the next handle to give out.
 // - `table`: the open sessions by handle.

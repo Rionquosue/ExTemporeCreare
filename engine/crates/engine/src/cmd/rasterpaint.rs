@@ -341,11 +341,42 @@ const WETTED_SUFFIX: &str = "~wet";
 /// decode it again: its image key, the image bytes they were decoded from, and the pixels; and its
 /// paper memory's image bytes and pixels, if it has one.
 pub struct Decoded {
+    /// The wet sheet as the stroke left it, and as it has dried since ([`Decoded::take_drying`]).
     wet: Option<bristle::Wet>,
+    drying: Option<bristle::Wet>,
     pub key: String,
     pub bytes: Arc<Vec<u8>>,
     pub pixels: image::RgbaImage,
     pub wetted: Option<(Arc<Vec<u8>>, Arc<Vec<u8>>)>,
+}
+
+impl Decoded {
+    /// Take the retained ink out to dry through the pause after its stroke; `None` when it is dry,
+    /// when there is none, or once the splotch's pixels in `doc` are no longer the ones kept (undo).
+    pub fn take_drying(&mut self, doc: &vectorcraft_doc::Document) -> Option<Drying> {
+        let kept = self.wet.as_ref().filter(|w| !w.dry())?;
+        if !doc.images.get(&self.key).is_some_and(|blob| Arc::ptr_eq(&self.bytes, &blob.bytes)) {
+            self.drying = None;
+            return None;
+        }
+        Some(Drying(self.drying.take().unwrap_or_else(|| kept.clone()), self.bytes.clone()))
+    }
+    /// Put it back, unless another stroke was kept meanwhile.
+    pub fn put_drying(&mut self, drying: Drying) {
+        if Arc::ptr_eq(&self.bytes, &drying.1) {
+            self.drying = Some(drying.0);
+        }
+    }
+}
+/// A stroke's retained ink on its way through the pause after it, and the splotch bytes it is of.
+pub struct Drying(bristle::Wet, Arc<Vec<u8>>);
+impl Drying {
+    /// Dry on, up to `ms` after the stroke was kept, until `enough` says so → whether there is more
+    /// to do now, and whether the ink is dry.
+    pub fn run(&mut self, ms: f64, enough: impl FnMut() -> bool) -> (bool, bool) {
+        let more = self.0.dry_ahead(ms, enough);
+        (more, self.0.dry())
+    }
 }
 
 /// The paper memories ([`Wetted`]) of the splotches in `layer` (`None`: the document's top
@@ -662,9 +693,11 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         }
         None => brush.ink.as_ref().map(|_| vec![0u8; (w as usize) * (h as usize)]),
     };
+    let idle = p.get("idle").and_then(Value::as_f64).filter(|v| v.is_finite()).map(|v| v.max(0.0));
+    // The ink as it has dried through the pause, when that went no further than this stroke wants.
     let prior = cache.filter(|c| key.as_ref() == Some(&c.key)
         && doc.images.get(&c.key).is_some_and(|blob| Arc::ptr_eq(&c.bytes, &blob.bytes)))
-        .and_then(|c| c.wet.as_ref());
+        .and_then(|c| c.drying.as_ref().filter(|w| idle.is_some_and(|ms| w.within(ms))).or(c.wet.as_ref()));
     let momentum = number(p, "momentum", 100.0, (0.0, 100.0), C)? / 100.0;
     let mut wet = bristle::Wet::begin(&brush, &base, xf, layer, prior, momentum);
     if let Some(wet) = &mut wet {
@@ -691,7 +724,7 @@ pub fn begin(s: &Session, p: &Value, cache: Option<&Decoded>) -> Result<Stroke> 
         wet_tail: VecDeque::new(),
         opening,
         wet_time: None,
-        idle: p.get("idle").and_then(Value::as_f64).filter(|v| v.is_finite()).map(|v| v.max(0.0)),
+        idle,
         smooth: None,
         last_raw: None,
         speed: 0.0,
@@ -957,12 +990,7 @@ impl Stroke {
         }
         let (cw, ch) = (width.min(self.w - x), height.min(self.h - y));
         if let Some(wet) = &self.wet {
-            for row in 0..ch {
-                for col in 0..cw {
-                    let i = (row as usize * width as usize + col as usize) * 4;
-                    out[i..i + 4].copy_from_slice(&added(wet.preview(x + col, y + row), self.base.get_pixel(x + col, y + row).0));
-                }
-            }
+            wet.show(&self.base, [x, y, cw, ch], width, &mut out);
             return out;
         }
         if let Some(sim) = &self.sim {
@@ -1039,8 +1067,11 @@ impl Stroke {
         if let (Some(sim), Some(map)) = (self.sim.as_ref(), self.wetted.as_mut()) {
             sim.record_wetted(map, self.w, self.h);
         }
-        let retained = self.wet.take();
-        if let Some(wet) = &retained { wet.bake(&mut self.base, self.wetted.as_mut()); }
+        let mut retained = self.wet.take();
+        if let Some(wet) = &mut retained {
+            wet.bake(&mut self.base, self.wetted.as_mut());
+            wet.keep();
+        }
         let area = if retained.is_some() || self.sim.is_some() { None } else { self.widen(self.painted) };
         let alphas = area.map(|[x0, y0, x1, y1]| ([x0, y0, x1, y1], self.alphas(x0, y0, x1 - x0, y1 - y0)));
         let Stroke { target, key, xf, w, h, mut base, brush, wetted, .. } = self;
@@ -1061,8 +1092,7 @@ impl Stroke {
             px[3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
-        let mut png = Vec::new();
-        base.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| bad(C, format!("the paint splotch can't be written: {e}")))?;
+        let png = png_of(&base).map_err(|e| bad(C, format!("the paint splotch can't be written: {e}")))?;
         let st = s.doc()?;
         // A splotch whose pixels another object shares (a copy) takes pixels of its own.
         let shared = key.as_ref().is_some_and(|k| {
@@ -1077,12 +1107,19 @@ impl Stroke {
         let parent = st.target_parent()?;
         let bytes = Arc::new(png);
         let kept = bytes.clone();
+        // The pixels are at hand: the renderer needn't decode them, nor hold the ones they replace.
+        let blob = ImageBlob { mime: "image/png".into(), bytes, proxy: None };
+        if let Some(old) = key.as_ref().filter(|_| !shared).and_then(|k| st.doc.images.get(k))
+            && st.doc.images.values().filter(|b| Arc::ptr_eq(&b.bytes, &old.bytes)).count() == 1
+        {
+            vectorcraft_render::forget_image(old);
+        }
+        vectorcraft_render::keep_decoded_image(&blob, image::DynamicImage::ImageRgba8(base.clone()));
         // The paper memory, as a greyscale image the splotch's size.
         let wet = match wetted.filter(|m| m.iter().any(|v| *v > 0)) {
             Some(m) => {
                 let img = image::GrayImage::from_raw(w, h, m).ok_or_else(|| bad(C, "the paper memory doesn't match the splotch"))?;
-                let mut png = Vec::new();
-                img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| bad(C, format!("the paper memory can't be written: {e}")))?;
+                let png = png_of(&img).map_err(|e| bad(C, format!("the paper memory can't be written: {e}")))?;
                 Some((Arc::new(png), Arc::new(img.into_raw())))
             }
             None => None,
@@ -1099,7 +1136,7 @@ impl Stroke {
                     k
                 }
             };
-            d.images.insert(key.clone(), ImageBlob { mime: "image/png".into(), bytes, proxy: None });
+            d.images.insert(key.clone(), blob);
             // The paper memory beside the pixels, in the same undo step.
             let wet_key = wet_bytes.map(|png| {
                 let k = format!("{key}{WETTED_SUFFIX}");
@@ -1128,7 +1165,7 @@ impl Stroke {
             }
         })?;
         let answer = json!({ "id": id.0, "created": target.is_none(), "width": w, "height": h });
-        Ok((answer, Decoded { wet: retained, key, bytes: kept, pixels: base, wetted: wet }))
+        Ok((answer, Decoded { wet: retained, drying: None, key, bytes: kept, pixels: base, wetted: wet }))
     }
 }
 
@@ -1179,6 +1216,54 @@ fn glaze(base: [f64; 4], t: [f64; 3]) -> [f64; 4] {
     }
     let c = |k: usize| (((base[k] * da + 1.0 - da) * t[k] - (1.0 - oa)) / oa).clamp(0.0, 1.0);
     [c(0), c(1), c(2), oa]
+}
+
+/// `img` as a PNG, quickly: with one filter for every row, which takes half the time of choosing the
+/// best for each and makes about the same size for paint.
+fn png_of<P, C>(img: &image::ImageBuffer<P, C>) -> image::ImageResult<Vec<u8>>
+where
+    P: image::PixelWithColorType,
+    [P::Subpixel]: image::EncodableLayout,
+    C: std::ops::Deref<Target = [P::Subpixel]>,
+{
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let mut png = Vec::new();
+    img.write_with_encoder(PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub))?;
+    Ok(png)
+}
+
+/// `doc` without its layers and what never shows in them (names, views, the current brush), and
+/// without the painted splotches `node` doesn't show.
+pub fn beside(doc: &vectorcraft_doc::Document, node: &Node) -> vectorcraft_doc::Document {
+    let mut rest = doc.clone();
+    rest.layers = Vec::new();
+    rest.title = String::new();
+    rest.views = Vec::new();
+    rest.metadata = Default::default();
+    rest.last_view = Default::default();
+    if rest.unknown.contains_key(vectorcraft_brush::CURRENT_KEY) {
+        rest.unknown.remove(vectorcraft_brush::CURRENT_KEY);
+    }
+    let mut keys = std::collections::HashSet::new();
+    image_keys(node, &mut keys);
+    let elsewhere = doc.symbols.iter().map(|s| &s.art).chain(doc.graph_designs.iter().map(|g| &g.art)).chain(doc.patterns.iter().flat_map(|p| &p.art));
+    elsewhere.for_each(|n| image_keys(n, &mut keys));
+    for brush in vectorcraft_brush::library(doc) {
+        brush.art().into_iter().for_each(|n| image_keys(n, &mut keys));
+    }
+    rest.images.retain(|key, _| !key.starts_with(BLOCK_KEY_PREFIX) || keys.contains(key));
+    rest
+}
+
+/// Add the keys of the images in `n` (its mask's art included) to `keys`.
+fn image_keys(n: &Node, keys: &mut std::collections::HashSet<String>) {
+    if let NodeKind::Image(im) = &n.kind {
+        keys.insert(im.key.clone());
+    }
+    if let Some(mask) = &n.extras().mask {
+        image_keys(&mask.art, keys);
+    }
+    n.children().into_iter().flatten().for_each(|c| image_keys(c, keys));
 }
 
 #[cfg(test)]
@@ -1346,6 +1431,8 @@ mod tests {
 // - `Stroke::add` and `Stroke::layer_pixels` are timed as stroke.add and stroke.pixels (etc_ink::profile, `debug.profile`).
 // - `BLOCK_KEY_PREFIX`: the image key prefix of a splotch, "paint-block-".
 // - `MAX_SIDE`, `MAX_PIXELS`: the largest a splotch may grow (16 384 px a side, 64 Mi pixels).
+// - `png_of`: a splotch or its paper memory as a PNG, one filter for every row.
+// - `beside`, `image_keys`: the document without its layers, what never shows in them and the splotches a node doesn't show (the thumbnails' test for a change); a node's image keys.
 // - `RESOLUTIONS`: a new splotch's resolution range, 0.25–64 px per point.
 // - `BUFFER_SHARE`: the buffer round the view a splotch takes in, 10 % of the view on each side.
 // - `ZOOM_TOLERANCE`: how far the zoom may be from a splotch's resolution for it to be reused, 5 %.
@@ -1371,6 +1458,7 @@ mod tests {
 // - `painted_box`: the pixels of a splotch that hold paint, kept while its image is. `cut_to_paint`: a document whose splotches are cut to their paint, for measuring.
 // - `dab_cover`: how much of a pixel a soft or hard round dab covers.
 // - `Decoded`: a splotch's decoded pixels kept between strokes.
+// - `Decoded::wet`, `drying`, `take_drying`, `put_drying`, `Drying` (run): the wet sheet a stroke left, and the same sheet drying on through the pause after it, between frames.
 // - `Decoded::wetted`: its paper memory's bytes and pixels. `WETTED_SUFFIX`: a paper memory's key after its splotch's, "~wet". `wetted_of`: the paper memories of a layer's splotches.
 // - `Stroke::wetted`: the splotch's paper memory, grown with it; the stroke's water is added at the release and saved with the pixels in the same undo step.
 // - `Stroke`: a stroke being painted (splotch, pixels, coverage, brush, position along it, the held tail, the strand brush's opening and its samples' last time on the sheet's clock, streamline, speed, direction, tilt, a dry brush's ink).

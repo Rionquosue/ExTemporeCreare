@@ -1,5 +1,8 @@
 package com.extemporecreare.app.tools.crop
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.extemporecreare.app.components.engine.EngineBridge
 import com.extemporecreare.app.components.tools.DragBox
 import com.extemporecreare.app.components.tools.EngineAnswer
@@ -20,8 +23,8 @@ import org.json.JSONObject
  */
 class CropTool(store: ToolSettingsStore) : EngineTool<NoToolSettings>(NAME, store, { NoToolSettings }) {
 
-    /** What the tool crops while active. */
-    var mode: CropMode = CropMode.UNAVAILABLE
+    /** What the tool crops while active (Compose state: the settings window follows it). */
+    var mode: CropMode by mutableStateOf(CropMode.UNAVAILABLE)
         private set
 
     /** The canvas crop box (canvas mode), for the canvas to draw. */
@@ -146,7 +149,7 @@ class CropTool(store: ToolSettingsStore) : EngineTool<NoToolSettings>(NAME, stor
 
 // GLOSSARY
 // - CropTool: the Crop tool: the selected image (engine Crop Image) or the finite canvas's artboard.
-// - mode: what the tool crops while active (CropMode).
+// - mode: what the tool crops while active (CropMode), as Compose state.
 // - canvasBox: the canvas crop box, for drawing.
 // - canvasIndex: the artboard the canvas box is on.
 // - artboards: the document's artboards when the tool became active.

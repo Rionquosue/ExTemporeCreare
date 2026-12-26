@@ -72,7 +72,7 @@ pub(crate) fn apply_brush(d: &mut Document, ids: &[NodeId], name: &str, stroke: 
 pub(super) fn brush_apply(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "brush.apply";
     let name = name_param(p, C)?.to_string();
-    if brush::find(&s.doc()?.doc, &name).is_none() {
+    if !brush::has(&s.doc()?.doc, &name) {
         return Err(bad(C, format!("no brush named `{name}`")));
     }
     let ids = brush_targets(&s.doc()?.doc, &roots(s, p)?);
@@ -106,7 +106,7 @@ pub(super) fn brush_remove(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn brush_set_current(s: &mut Session, p: &Value) -> Result<Value> {
     match str_param(p, "name") {
         Some(n) => {
-            if brush::find(&s.doc()?.doc, n).is_none() {
+            if !brush::has(&s.doc()?.doc, n) {
                 return Err(bad("brush.setCurrent", format!("no brush named `{n}`")));
             }
             set_unknown(s, brush::CURRENT_KEY, Some(json!(n)))?;

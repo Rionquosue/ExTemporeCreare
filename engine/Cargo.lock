@@ -679,6 +679,9 @@ dependencies = [
 [[package]]
 name = "etc-ink"
 version = "0.1.0"
+dependencies = [
+ "rayon",
+]
 
 [[package]]
 name = "etc-penreplay"

@@ -203,9 +203,15 @@ class MainActivity : ComponentActivity() {
         state.backgroundBoard()
     }
 
+    /** The system wants memory back, or the app is out of sight. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        state.trimMemory(level)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
-        if (isFinishing) state.engine.close()
+        if (isFinishing) state.close()
     }
 
     companion object {
@@ -223,6 +229,7 @@ class MainActivity : ComponentActivity() {
 // - saveAs, open, locate, exportFolder: the pickers' launchers.
 // - boardAdd, boardOpen, boardSave, boardRelink: the reference board's pickers. relinking: the image a Relink replaces.
 // - onPause(): a recovery copy, and the reference board kept or saved, when going to the background.
+// - onTrimMemory(level): give memory back when the system asks. onDestroy(): the session closes with the app.
 // - relocated(uri): a located file replaces its missing entry and opens.
 // - pickSaveFolder, pickExportFolder: the Settings page's folder pickers. SaveIn(mime): Save as, opened in the default save folder.
 // - content, showInterface(), deviceDensity, onConfigurationChanged: the interface laid out at the chosen size. settingsView: what the Settings page shows.

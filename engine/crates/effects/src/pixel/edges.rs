@@ -1,6 +1,6 @@
 //! Stylize › Glowing Edges.
 
-use super::blur_plane;
+use super::{blur_plane, each_row};
 
 /// Find Sobel edges, smooth and expand them, then draw coloured outlines on black. Samples outside
 /// the raster are transparent.
@@ -80,12 +80,13 @@ pub(super) fn sobel(v: &[f32], w: usize, h: usize) -> Vec<f32> {
             _ => 0.0,
         }
     };
-    (0..v.len())
-        .map(|i| {
-            let (x, y) = (i % w, i / w);
+    let mut out = vec![0.0f32; v.len()];
+    each_row(&mut out, w, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
             let gx = at(x, 1, y, -1) - at(x, -1, y, -1) + 2.0 * (at(x, 1, y, 0) - at(x, -1, y, 0)) + at(x, 1, y, 1) - at(x, -1, y, 1);
             let gy = at(x, -1, y, 1) - at(x, -1, y, -1) + 2.0 * (at(x, 0, y, 1) - at(x, 0, y, -1)) + at(x, 1, y, 1) - at(x, 1, y, -1);
-            gx.hypot(gy)
-        })
-        .collect()
+            *o = gx.hypot(gy);
+        }
+    });
+    out
 }

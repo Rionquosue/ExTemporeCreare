@@ -2,8 +2,11 @@
 //! (`uistandards.md` §7.1). Edits go through engine commands (`layer.setProps`,
 //! `transparency.set`, `layer.new`, `layer.delete`, `layer.setCurrent`).
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
-use vectorcraft_doc::{LayerRole, Node, NodeKind};
+use vectorcraft_doc::{Document, LayerRole, Node, NodeKind};
+use vectorcraft_engine::cmd::rasterpaint::beside;
 
 use crate::calls::guarded;
 use crate::sessions::Bridge;
@@ -121,35 +124,95 @@ pub fn thumbnail(handle: i64, id: u64, size: u32) -> Option<Vec<u8>> {
     if size == 0 || size > 1024 {
         return None;
     }
-    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::sessions::with(handle, |b| {
-            let doc = &b.session.doc().ok()?.doc;
-            let node = find(&doc.layers, vectorcraft_doc::NodeId(id))?;
-            if node.extras().filter.is_some() {
-                return None;
-            }
-            let mut alone = vectorcraft_doc::Document::clone(doc);
-            let texture = node.extras().texture.is_some();
-            // The row as the document's only layer, shown even when hidden.
-            let mut shown = (*node).clone();
-            shown.visible = true;
-            alone.layers = vec![std::sync::Arc::new(shown)];
-            let region = if texture {
-                vectorcraft_geom::Rect::new(0.0, 0.0, TEXTURE_SAMPLE, TEXTURE_SAMPLE)
-            } else {
-                let b = vectorcraft_render::encode::art_bounds(&alone)?;
-                let side = b.width().max(b.height()).max(1.0) * (1.0 + 2.0 * THUMBNAIL_MARGIN);
-                let c = b.center();
-                vectorcraft_geom::Rect::new(c.x - side / 2.0, c.y - side / 2.0, c.x + side / 2.0, c.y + side / 2.0)
-            };
-            let scale = f64::from(size) / region.width();
-            let opts = vectorcraft_render::RenderOptions { artboards: false, ..vectorcraft_render::RenderOptions::default() };
-            let out = vectorcraft_render::Renderer::new().render_region_with(&alone, region, scale, &opts);
-            (out.width == size && out.height == size).then_some(out.pixels)
-        })
-        .flatten()
-    }));
+    let run = std::panic::catch_unwind(|| {
+        let doc = crate::sessions::with(handle, |b| b.session.doc().ok().map(|st| st.doc.clone())).flatten()?;
+        let node = find(&doc.layers, vectorcraft_doc::NodeId(id))?;
+        draw_thumbnail(&doc, &node, size)
+    });
     run.ok().flatten()
+}
+
+/// What [`fresh_thumbnail`] finds: nothing to show, the picture the last call for the row gave, or
+/// a new one (as [`thumbnail`] gives it).
+#[derive(Debug, PartialEq)]
+pub enum Thumbnail {
+    Nothing,
+    Same,
+    Made(Vec<u8>),
+}
+
+/// What a row's last thumbnail was made of: the row, all of the document it may show beside the
+/// layers ([`beside`]), its size, and whether there was something to show.
+pub struct Shown {
+    node: Arc<Node>,
+    beside: Document,
+    size: u32,
+    any: bool,
+}
+
+/// [`thumbnail`], made only when what it shows has changed since the last call for the row. The
+/// session is free for other calls while it is drawn. `kept`: the caller still has the last picture;
+/// without it one is made in any case.
+pub fn fresh_thumbnail(handle: i64, id: u64, size: u32, kept: bool) -> Thumbnail {
+    if size == 0 || size > 1024 {
+        return Thumbnail::Nothing;
+    }
+    let run = std::panic::catch_unwind(|| {
+        let doc = crate::sessions::with(handle, |b| {
+            let doc = b.session.doc().ok()?.doc.clone();
+            b.thumbnails.retain(|id, _| find(&doc.layers, vectorcraft_doc::NodeId(*id)).is_some());
+            Some(doc)
+        })
+        .flatten()?;
+        let node = find(&doc.layers, vectorcraft_doc::NodeId(id))?;
+        let beside = beside(&doc, &node);
+        // The kept row is held, so an edit never changes it in place: the same place is the same art.
+        let same = |s: &Shown| (kept || !s.any) && s.size == size && Arc::ptr_eq(&s.node, &node) && s.beside.same_outside_layers(&beside);
+        let last = crate::sessions::with(handle, |b| b.thumbnails.get(&id).filter(|s| same(s)).map(|s| s.any)).flatten();
+        if let Some(any) = last {
+            return Some(if any { Thumbnail::Same } else { Thumbnail::Nothing });
+        }
+        let made = draw_thumbnail(&doc, &node, size);
+        let mut shown = Shown { node, beside, size, any: made.is_some() };
+        crate::sessions::with(handle, |b| {
+            // Rows made of the same document share its foreign data.
+            if let Some(other) = b.thumbnails.values().find(|s| s.beside.unknown == shown.beside.unknown) {
+                shown.beside.unknown = other.beside.unknown.clone();
+            }
+            b.thumbnails.insert(id, shown);
+        });
+        made.map(Thumbnail::Made)
+    });
+    run.ok().flatten().unwrap_or(Thumbnail::Nothing)
+}
+
+/// Draw `node`'s [`thumbnail`].
+fn draw_thumbnail(doc: &Document, node: &Node, size: u32) -> Option<Vec<u8>> {
+    thread_local! {
+        /// The renderer of the calling thread, kept for the next thumbnail.
+        static RENDERER: std::cell::RefCell<vectorcraft_render::Renderer> = std::cell::RefCell::new(vectorcraft_render::Renderer::new());
+    }
+    if node.extras().filter.is_some() {
+        return None;
+    }
+    let mut alone = doc.clone();
+    let texture = node.extras().texture.is_some();
+    // The row as the document's only layer, shown even when hidden.
+    let mut shown = node.clone();
+    shown.visible = true;
+    alone.layers = vec![Arc::new(shown)];
+    let region = if texture {
+        vectorcraft_geom::Rect::new(0.0, 0.0, TEXTURE_SAMPLE, TEXTURE_SAMPLE)
+    } else {
+        let b = vectorcraft_render::encode::art_bounds(&alone)?;
+        let side = b.width().max(b.height()).max(1.0) * (1.0 + 2.0 * THUMBNAIL_MARGIN);
+        let c = b.center();
+        vectorcraft_geom::Rect::new(c.x - side / 2.0, c.y - side / 2.0, c.x + side / 2.0, c.y + side / 2.0)
+    };
+    let scale = f64::from(size) / region.width();
+    let opts = vectorcraft_render::RenderOptions { artboards: false, ..vectorcraft_render::RenderOptions::default() };
+    let out = RENDERER.with_borrow_mut(|r| r.render_region_with(&alone, region, scale, &opts));
+    (out.width == size && out.height == size).then_some(out.pixels)
 }
 
 /// The node `id` among `nodes` and their descendants.
@@ -416,4 +479,5 @@ mod tests {
 // - `row`: one row with a folder's rows (layers only), topmost first.
 // - `layers`: the active document's rows for the Layers panel.
 // - `thumbnail`: a row's art alone, square, on transparency (a texture layer's tiling; none for a filter or empty layer). `THUMBNAIL_MARGIN`, `TEXTURE_SAMPLE`: its margin and a texture's sample area.
+// - `fresh_thumbnail`, `Thumbnail`, `Shown`: the thumbnail only when what it shows has changed since the row's last (`Nothing`, `Same`, `Made`), and what the last was made of. `draw_thumbnail`: draws one, with a renderer kept per thread.
 // - `find`: a node by id in a tree.

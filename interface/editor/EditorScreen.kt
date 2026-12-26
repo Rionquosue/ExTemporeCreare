@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import com.extemporecreare.app.ui.panels.BOARD_HEIGHT
 import androidx.compose.runtime.mutableStateMapOf
@@ -118,7 +119,6 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
     // The Layers panel's scroll and collapsed folders, kept while Export Settings takes its place.
     var paperDialog by remember { mutableStateOf<Pair<String, CustomPaper?>?>(null) }
     val layersView = remember { LayersViewState(ScrollState(0), mutableStateMapOf()) }
-    val revision = state.revision
     // The workspace under the top bar: its place in the root and its size, in pixels (for the dial's grip).
     var workspaceOrigin by remember { mutableStateOf(Offset.Zero) }
     var workspaceSize by remember { mutableStateOf(IntSize.Zero) }
@@ -159,48 +159,10 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
     CompositionLocalProvider(LocalFieldFocus provides fields) { Box(Modifier.fillMaxSize().leavesFields(fields).background(EtcColors.Bg)) {
         AndroidView(
             factory = { EditorCanvasView(it, state) },
-            update = { it.follow(state.revision, state.camera, state.greyscale) },
+            update = { it.follow(state.revision, state.toolRevision, state.camera, state.greyscale) },
             modifier = Modifier.fillMaxSize().padding(top = BAR_HEIGHT),
         )
-        val (undo, redo) = remember(revision) { state.steps() }
-        TopBar(
-            menu = listOf(
-                MenuCategory("File", listOf(
-                    MenuEntry("New document…") { requests.newDocument() },
-                    MenuEntry("Open…") { requests.open() },
-                    MenuEntry("Save as…") { requests.saveAs() },
-                    MenuEntry("Export…") { requests.exportFolder() },
-                    MenuEntry("Home") { state.home() },
-                )),
-                MenuCategory("Document", listOf(
-                    MenuEntry("Document paper…") {
-                        val answer = EngineAnswer(state.engine.execute("document.setup"))
-                        state.show(answer.error)
-                        paperDialog = answer.okObject?.let { setup ->
-                            val paper = setup.optString("paper", "blank")
-                            paper to CustomPaper.fromJson(setup.optJSONObject("customPaper"), paper)
-                        }
-                    },
-                )),
-                MenuCategory("View", listOf(
-                    MenuEntry("Zoom in") { state.zoomBy(1.25) },
-                    MenuEntry("Zoom out") { state.zoomBy(0.8) },
-                    MenuEntry("Fit artwork") { state.fitArtwork() },
-                    MenuEntry("Actual size (100 %)") { state.actualSize() },
-                )),
-                MenuCategory("Window", listOf(
-                    MenuEntry(if (layout.focus) "Leave focus mode" else "Focus mode") { layout.toggleFocus() },
-                    MenuEntry("Reset panel layout") { layout.reset() },
-                )),
-            ),
-            onSave = { state.documentUri?.let { state.save(it) } ?: requests.saveAs() },
-            onUndo = { state.undo() }.takeIf { undo },
-            onRedo = { state.redo() }.takeIf { redo },
-            onGreyscale = { state.greyscale = !state.greyscale },
-            greyscale = state.greyscale,
-            onMirror = { state.mirror() },
-            mirrored = state.camera.flipped,
-        )
+        EditorTopBar(state, requests, layout) { paper, custom -> paperDialog = paper to custom }
         // The docked panels' sizes: Layers keeps clear of the Reference board, the docked dial's readout of all.
         val sizes = remember { mutableStateMapOf<String, IntSize>() }
         val boardSize = sizes[PanelLayout.BOARD] ?: IntSize.Zero
@@ -233,13 +195,10 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                                         header.fillMaxWidth().height(18.dp).background(EtcColors.Panel2, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
                                         contentAlignment = Alignment.Center,
                                     ) { Icon(Icons.Outlined.DragHandle, "Hold to move Export Settings", tint = EtcColors.Soft, modifier = Modifier.size(16.dp)) }
-                                    ExportToolSettingsPanel(export, state.engine, revision) { state.show(it); state.touched() }
+                                    ExportSlot(export, state)
                                 }
                             } else {
-                                val stack = remember(revision) { JSONObject(state.engine.layers()).optJSONObject("ok") ?: JSONObject() }
-                                val rows = stack.optJSONArray("rows") ?: JSONArray()
-                                val masks = MaskContext(stack.optInt("selected"), if (stack.isNull("editingMask")) null else stack.optLong("editingMask"))
-                                LayersPanel(rows, masks, layout.layersOpen, layout::toggleLayers, layersActions(state, layout), layersView, Modifier.heightIn(max = layersRoom), header)
+                                LayersSlot(state, layout, layersView, Modifier.heightIn(max = layersRoom), header)
                             }
                         }
                     }
@@ -256,8 +215,8 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
             val readout = @Composable { m: Modifier ->
                 ToolReadout(
                     name = state.activeTool.name,
-                    size = remember(revision, state.activeIndex, state.settingsOpen) { sizeOf(state.activeTool) },
-                    onSize = { state.show(setSize(state.engine, state.activeTool, it)); state.touched() },
+                    size = sizeOf(state.activeTool),
+                    onSize = { state.show(setSize(state.engine, state.activeTool, it)) },
                     onTap = { state.settingsOpen = !state.settingsOpen },
                     modifier = m,
                     alignEnd = if (dock == null || dock == "top" || dock == "bottom") left else dock == "right",
@@ -295,11 +254,7 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                     mirrored = left,
                 )
                 // The inner disc: the size slider, the readout and the colour control.
-                DialSizeSlider(
-                    remember(revision, state.activeIndex, state.settingsOpen) { sizeOf(state.activeTool)?.first },
-                    { state.show(setSize(state.engine, state.activeTool, it)); state.touched() },
-                    at(52.dp + dx, (-18).dp + dy),
-                )
+                ToolSizeSlider(state, at(52.dp + dx, (-18).dp + dy))
                 Box(at(120.dp + dx, (-30).dp + dy).size(1.dp, 132.dp).background(EtcColors.Line))
                 readout(at(134.dp + dx, (-84).dp + dy))
                 Box(at(134.dp + dx, (-20).dp + dy).size(60.dp), contentAlignment = Alignment.Center) {
@@ -374,7 +329,7 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
                 if (state.colorWorkspaceOpen) workspace(Modifier.align(above).offset(inward.x + if (flat) (past + 16.dp + pastSettings) * away else 0.dp, inward.y + if (flat) 0.dp else 16.dp).heightIn(max = (room - if (flat) 16.dp else 108.dp).coerceAtLeast(120.dp)).onSizeChanged { colorsWidth = it.width })
             }
             if (state.debugOn) {
-                DebugOverlay(state.penReading, state.activeTool.name, state.camera.zoom, state.renderMs, Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
+                DebugReadout(state, Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
             }
             paperDialog?.let { (paper, custom) ->
                 androidx.compose.material3.AlertDialog(
@@ -418,6 +373,99 @@ fun EditorScreen(state: EditorState, requests: EditorRequests, board: BoardActio
             }
         }
     } }
+}
+
+/*
+ * The parts below read the state that changes most (the document's and the tools' revisions, the
+ * camera, the tool's size) themselves, so that a change of it doesn't compose the whole editor again.
+ */
+
+/** The top bar with its menu; [openPaper] shows the Document paper dialog with the document's paper. */
+@Composable
+private fun EditorTopBar(state: EditorState, requests: EditorRequests, layout: PanelLayout, openPaper: (String, CustomPaper?) -> Unit) {
+    val mirrored by remember(state) { derivedStateOf { state.camera.flipped } }
+    val (undo, redo) = remember(state.revision, state.toolRevision, state.strokeRevision) { state.steps() }
+    TopBar(
+        menu = listOf(
+            MenuCategory("File", listOf(
+                MenuEntry("New document…") { requests.newDocument() },
+                MenuEntry("Open…") { requests.open() },
+                MenuEntry("Save as…") { requests.saveAs() },
+                MenuEntry("Export…") { requests.exportFolder() },
+                MenuEntry("Home") { state.home() },
+            )),
+            MenuCategory("Document", listOf(
+                MenuEntry("Document paper…") {
+                    val answer = EngineAnswer(state.engine.execute("document.setup"))
+                    state.show(answer.error)
+                    answer.okObject?.let { setup ->
+                        val paper = setup.optString("paper", "blank")
+                        openPaper(paper, CustomPaper.fromJson(setup.optJSONObject("customPaper"), paper))
+                    }
+                },
+            )),
+            MenuCategory("View", listOf(
+                MenuEntry("Zoom in") { state.zoomBy(1.25) },
+                MenuEntry("Zoom out") { state.zoomBy(0.8) },
+                MenuEntry("Fit artwork") { state.fitArtwork() },
+                MenuEntry("Actual size (100 %)") { state.actualSize() },
+            )),
+            MenuCategory("Window", listOf(
+                MenuEntry(if (layout.focus) "Leave focus mode" else "Focus mode") { layout.toggleFocus() },
+                MenuEntry("Reset panel layout") { layout.reset() },
+            )),
+        ),
+        onSave = { state.documentUri?.let { state.save(it) } ?: requests.saveAs() },
+        onUndo = { state.undo() }.takeIf { undo },
+        onRedo = { state.redo() }.takeIf { redo },
+        onGreyscale = { state.greyscale = !state.greyscale },
+        greyscale = state.greyscale,
+        onMirror = { state.mirror() },
+        mirrored = mirrored,
+    )
+}
+
+/** The Layers panel on the document's stack, read again when the document or the selection may have changed. */
+@Composable
+private fun LayersSlot(state: EditorState, layout: PanelLayout, view: LayersViewState, modifier: Modifier, header: Modifier) {
+    val text = remember(state.revision, state.toolRevision) { state.engine.layers() }
+    val stack = remember(text) { JSONObject(text).optJSONObject("ok") ?: JSONObject() }
+    val rows = remember(stack) { stack.optJSONArray("rows") ?: JSONArray() }
+    val masks = MaskContext(stack.optInt("selected"), if (stack.isNull("editingMask")) null else stack.optLong("editingMask"))
+    val actions = remember(state, layout) { layersActions(state, layout) }
+    if (layout.layersOpen) {
+        // The rows that show, whose thumbnails are made: not those in a collapsed folder.
+        val shown = remember(rows, view.folders.toMap()) { rowIds(rows) { view.folders[it] ?: true } }
+        val all = remember(rows) { rowIds(rows) { true }.toSet() }
+        LaunchedEffect(state.revision, shown, all) { state.refreshThumbnails(all, shown) }
+    }
+    LayersPanel(rows, masks, layout.layersOpen, layout::toggleLayers, actions, view, modifier, header)
+}
+
+/** The ids of [rows] and of the rows in the folders that are [open], in order. */
+private fun rowIds(rows: JSONArray, open: (Long) -> Boolean): List<Long> = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.flatMap { row ->
+    val id = row.optLong("id")
+    val inside = row.optJSONArray("children")?.takeIf { open(id) }?.let { rowIds(it, open) }
+    listOf(id) + inside.orEmpty()
+}
+
+/** Export Settings on the document's slices, read again when the document or what is selected may have changed. */
+@Composable
+private fun ExportSlot(export: ExportTool, state: EditorState) {
+    // Both only go up, so their sum changes when either does.
+    ExportToolSettingsPanel(export, state.engine, state.revision + state.toolRevision) { state.show(it); state.touched() }
+}
+
+/** The dial's size slider for the active tool. */
+@Composable
+private fun ToolSizeSlider(state: EditorState, modifier: Modifier) {
+    DialSizeSlider(sizeOf(state.activeTool)?.first, { state.show(setSize(state.engine, state.activeTool, it)) }, modifier)
+}
+
+/** Debug mode's readout. */
+@Composable
+private fun DebugReadout(state: EditorState, modifier: Modifier) {
+    DebugOverlay(state.penReading, state.activeTool.name, state.camera.zoom, state.renderMs, modifier)
 }
 
 /** The Layers panel's actions on the document through engine commands. */
@@ -515,6 +563,8 @@ private fun findCurrent(rows: JSONArray): JSONObject? {
 // GLOSSARY
 // - EditorRequests: the system pickers the editor asks the activity for.
 // - EditorScreen(state, requests, board): the editor workspace; board: the Reference board panel's actions. Registers the ADB section-timing hook (ProfileReceiver) while open.
+// - EditorTopBar(state, requests, layout, openPaper), LayersSlot(state, layout, view, modifier, header), ExportSlot(export, state), ToolSizeSlider(state, modifier), DebugReadout(state, modifier): the parts that follow the document, the tools or the camera, each composed again on its own.
+// - rowIds(rows, open): the rows' ids, those in open folders included.
 // - layersActions(state, layout): the Layers panel's engine commands (Texture opens the Texture library).
 // - findCurrent(rows): the current row.
 // - fields: leaves the number field being typed in when something else is touched (FieldFocus). sizes, sized(key): the panels' sizes; past: how far the docked dial's readout stands in beside the panel in its corner; pastColors, pastSettings: the settings and the colour workspace side by side.

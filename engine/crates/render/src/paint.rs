@@ -658,7 +658,7 @@ fn pixmap_of(img: image::RgbaImage) -> Option<vello_cpu::Pixmap> {
 
 /// Decoded image `img` as [`decode_pixmap_or_why`] makes it a pixmap.
 pub(crate) fn decoded_pixmap(img: image::DynamicImage) -> Option<vello_cpu::Pixmap> {
-    pixmap_of(fit_pixmap(img).to_rgba8())
+    pixmap_of(fit_pixmap(img).into_rgba8())
 }
 
 /// The substitution highlights' pink: Preferences › Highlight Substituted Fonts and Highlight
