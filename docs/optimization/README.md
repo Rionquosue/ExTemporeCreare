@@ -27,3 +27,22 @@ Each link describes a separate experiment. Change one variable at a time. Keep t
 ## Acceptance rule
 
 Keep paper resolution, bristle count, physical parameters, output sharpness and input samples fixed. For production, require identical reference states and images on each target, including pauses, interrupted strokes and undo. Reject a faster variant if it harms responsiveness or exceeds the memory budget. Treat any visually close but numerically different solution as experimental until explicitly accepted.
+
+## Coverage of the remaining experiments
+
+The 17 files comprise an index, transport model, validation protocol and 14 optimization topics. These experiments screen numerical changes against the CPU implementation. A failed equivalence check excludes that shortcut from production. Hardware and end-to-end backend validation remain partial.
+
+| Area | Evidence and decision |
+|---|---|
+| Boundary flux | Shipped with gather changes after the 15-replay check. |
+| Paper coefficients | Extra cached factors gave no consistent replay gain. Combining cached permeability with vector reuse gave the same rounded 5.0% synthetic saving as the pushed build against the old baseline in 11 rounds. |
+| Zero transfer, cell classification and SIMD | Compared scalar rejection, four-lane x86 masks, safe four- and eight-cell loops, local-only settlement and combinations. All 16 occupancy patterns × three capacity values × 20 steps matched with one and three workers on a 17 × 13 sheet with pause, resume and rewetting. The explicit vector masks were experimental. No ARM NEON timing. |
+| Evaporation, fixation, optical development and adaptive timesteps | The settlement tests above reject jumping by closed forms or scaled evaporation. Even a threshold predictor was off by at least one tick for 1,065 of 2,400 inputs selected near crossing boundaries. This is a stress test, not an estimate of typical frequency. |
+| Event scheduling | Compared 40 combinations of eight pause durations and five interruption budgets, including immediately around 15 and 30 ms. After resuming and depositing again, state fingerprints and 71,350 observation records matched with exact tick replay. All 28 cases that allowed speculative ticks changed state. No evidence to skip those updates. The existing dry-sheet shortcut remains. |
+| Fourier diffusion | Applied an 8 × 8 periodic FFT diffusion step calibrated to the first impulse. Peak water errors were 0.00597 and 0.01326 for adjacent impulses on heterogeneous engine paper. |
+| Implicit integration and multigrid | Solved an isolated heterogeneous backward-Euler diffusion problem by a Galerkin V-cycle. Residual norms below 8 × 10⁻¹⁵ still gave peak differences of 0.00046 and 0.00053 versus explicit steps of that same operator. Peak differences versus the two engine impulses were 0.00685 and 0.01419. Solver convergence does not recover the original physical model. |
+| GPU compute | Android emulator, SwiftShader through ANGLE, OpenGL ES 3.1. Eight batches of 16,384 captured directed transfer inputs matched all four output components and transfer presence at group widths 16, 32, 64 and 128. A separate Android C versus shader test matched all 4,096 evaporation cases but differed on 2,311 pooled fixation cases at each width. Supplying CPU exponential results restored exact agreement in that probe. |
+
+The GPU tests cover isolated arithmetic. Full GPU state management, gather order across ticks, presentation, recovery, backend switching, thermal cost and real-device performance remain unverified. Do not infer acceleration from software rendering.
+
+Four alternating rounds across mixed, quick40, std40 and wet40 produced 48 replays and 9,540 matching comparisons. Relative to 83cb332, the scalar storage guard increased median summed tick time by 1.00% and cut whole time by 0.02%. The grouped mask cut tick time by 0.07% and increased whole time by 0.06%. Neither improved both consistently. Keep 83cb332.
