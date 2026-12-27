@@ -744,24 +744,29 @@ mod tests {
     }
     #[test]
     fn moving_lift_leaves_multiple_ink_tracks() {
-        let mut s = Sheet::new(
-            800,
-            320,
-            Settings {
-                strands: true,
-                ..Settings::default()
-            },
-        );
+        let mut settings = Settings {
+            strands: true,
+            ..Settings::default()
+        };
+        // Count only tracks left by the tuft, never drops from a flick.
+        settings.bristles.splatter = 0.;
+        let mut s = Sheet::new(800, 320, settings);
         for i in 0..=120 {
             let t = i as f64 / 120.;
             let wave = (std::f64::consts::TAU * t).sin();
-            let pressure = 0.12 + 0.71 * (std::f64::consts::PI * t).sin().powf(0.8);
-            let mut p = sample(46. + 698. * t, pressure, 3. * i as f64);
+            // Release over 8 ms while the pen is still moving. A gradual taper
+            // lets the tuft recover before the cross sections below are reached.
+            let lift = ((i as f64 - 100.) / 4.).clamp(0., 1.);
+            let pressure = 0.8 - 0.7 * lift;
+            let mut p = sample(46. + 698. * t, pressure, 2. * i as f64);
             p.y = 150. - 56. * wave;
             p.radius = 76. * pressure.sqrt();
             p.angle = 1. + 0.42 * wave;
             s.push(p, i == 0, &mut Flat, &TIP);
         }
+        // The tuft must still be partly lifted, with some hairs in contact.
+        let lifted = s.brush.rods.iter().filter(|rod| rod.gone).count();
+        assert!(lifted > 0 && lifted < s.brush.rods.len());
         // Count ink runs across the trailing sweep, before the very end.
         // A solid belly with only a split last dab must fail.
         let runs = |x| {
