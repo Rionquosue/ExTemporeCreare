@@ -247,8 +247,12 @@ struct Job {
     evaporated: f64,
 }
 
+/// A transfer leaving each boundary cell in each outward direction, shared by both tiles.
+type Edges = [[Option<[f32; 4]>; SIDE]; 4];
+
 /// What every tile of a tick reads.
 struct Around<'a> {
+    exchanges: &'a [Edges],
     s: Laws,
     cols: usize,
     fibres: &'a [Option<Arc<Fibres>>],
@@ -256,6 +260,24 @@ struct Around<'a> {
     slots: &'a [u32],
 }
 impl<'a> Around<'a> {
+    /// Direction d crosses from this rim into the opposite edge of its neighbour.
+    fn transfers(&self, place: usize, slot: usize, edges: &mut Edges) {
+        *edges = [[None; SIDE]; 4];
+        let Some(f) = self.fibres[place].as_deref() else { return };
+        let rim = &self.rims[slot];
+        for (d, edge) in edges.iter_mut().enumerate() {
+            let Some((other, dst)) = self.beside(place, d) else { continue };
+            for k in bits(u64::from(rim.moving[d])) {
+                let pool = rim.pools[d][k];
+                let to = on_edge(d ^ 1, k);
+                if pool.w < SENDS || dst.inside >> to & 1 == 0 {
+                    continue;
+                }
+                edge[k] = Sender::new(pool, f, on_edge(d, k)).sends(d, &other.pools[d ^ 1][k], dst, to, &self.s);
+            }
+        }
+    }
+
     /// The rim and fibres of neighbour `d` of the tile at `place`, when it takes part in the tick.
     fn beside(&self, place: usize, d: usize) -> Option<(&'a Rim, &'a Fibres)> {
         let n = beside(place, d, self.cols, self.slots.len())?;
@@ -291,6 +313,7 @@ impl Job {
         let mut sent = [0u64; 4];
         let near: [_; 4] = std::array::from_fn(|d| x.beside(place, d));
         let old = &*self.tile;
+        let edges = &x.exchanges[x.slots[place] as usize];
         for i in bits(moving) {
             if old.w[i] < SENDS {
                 continue;
@@ -304,12 +327,8 @@ impl Job {
                     }
                     a.sends(d, &old.pool(l), f, l, &x.s)
                 } else {
-                    let Some((rim, fibres)) = near[d] else { continue };
-                    let (k, l) = across(i, d);
-                    if fibres.inside >> l & 1 == 0 {
-                        continue;
-                    }
-                    a.sends(d, &rim.pools[d ^ 1][k], fibres, l, &x.s)
+                    let (k, _) = across(i, d);
+                    edges[d][k]
                 };
                 if let Some(sends) = sends {
                     out[i] = sends;
@@ -322,16 +341,12 @@ impl Job {
         let mut came = [0u64; 4];
         for d in 0..4 {
             // From neighbour `d ^ 1`, going way `d`.
-            let Some((rim, fibres)) = near[d ^ 1] else { continue };
-            for k in bits(u64::from(rim.moving[d])) {
-                let pool = rim.pools[d][k];
-                let (from, to) = (on_edge(d, k), on_edge(d ^ 1, k));
-                if pool.w < SENDS || f.inside >> to & 1 == 0 {
-                    continue;
-                }
-                if let Some(sends) = Sender::new(pool, fibres, from).sends(d, &old.pool(to), f, to, &x.s) {
+            let Some(n) = beside(place, d ^ 1, x.cols, x.slots.len()) else { continue };
+            let Some(edges) = x.exchanges.get(x.slots[n] as usize) else { continue };
+            for k in 0..SIDE {
+                if let Some(sends) = edges[d][k] {
                     over[d][k] = sends;
-                    came[d] |= 1 << to;
+                    came[d] |= 1 << on_edge(d ^ 1, k);
                 }
             }
         }
@@ -342,10 +357,11 @@ impl Job {
             return;
         }
         let tile = Arc::make_mut(&mut self.tile);
+        let mut gifts = [(0u64, 0u8, [0f32; 4]); 4];
         for i in bits(moving | taken) {
             let bit = 1u64 << i;
             // Everything sent to the cell, by when its sender became wet.
-            let mut gifts = [(0u64, 0u8, [0f32; 4]); 4];
+            let mut turn = 0;
             let mut n = 0;
             for d in 0..4 {
                 let (order, gift) = if within[d] & bit != 0 {
@@ -357,6 +373,7 @@ impl Job {
                 } else {
                     continue;
                 };
+                turn += usize::from(order < tile.order[i]);
                 let mut at = n;
                 while at > 0 && gifts[at - 1].0 > order {
                     gifts[at] = gifts[at - 1];
@@ -369,14 +386,13 @@ impl Job {
             let (is_wet, is_still) = (tile.wet & bit != 0, tile.still & bit != 0);
             let mut sum = tile.owed.as_ref().map_or([0f32; 4], |o| o[i]);
             // A cell gives in its own turn.
-            let turn = if is_wet && !is_still { gifts.partition_point(|g| g.0 < tile.order[i]) } else { 0 };
+            let turn = if is_wet && !is_still { turn } else { 0 };
             for g in &gifts[..turn] {
                 (0..4).for_each(|k| sum[k] += g.2[k]);
             }
+            // Unsent entries are positive zero. Keep the direction order of the subtractions.
             for d in 0..4 {
-                if sent[d] & bit != 0 {
-                    (0..4).for_each(|k| sum[k] -= out[d][i][k]);
-                }
+                (0..4).for_each(|k| sum[k] -= out[d][i][k]);
             }
             for g in &gifts[turn..] {
                 (0..4).for_each(|k| sum[k] += g.2[k]);
@@ -511,6 +527,7 @@ pub fn share<T: Send>(items: &mut [T], few: usize, work: impl Fn(&mut T) + Sync)
 /// Room a tick works in, kept for the next; a copy of the sheet starts with none.
 #[derive(Default)]
 struct Room {
+    exchanges: Vec<Edges>,
     rims: Vec<Rim>,
     /// Each place's rim, or [`NONE`].
     slots: Vec<u32>,
@@ -816,7 +833,16 @@ impl Water {
         let mut pairs: Vec<(&mut Rim, &Tile)> = room.rims.iter_mut().zip(jobs.iter().map(|j| &*j.tile)).collect();
         share(&mut pairs, 4 * FEW, |(rim, tile)| tile.rim(rim));
         drop(pairs);
-        let around = Around { s: Laws::new(s), cols: self.cols, fibres: &self.fibres, rims: &room.rims, slots: &room.slots };
+        let mut around = Around { exchanges: &[], s: Laws::new(s), cols: self.cols, fibres: &self.fibres, rims: &room.rims, slots: &room.slots };
+        // Freeze each directed transfer once. Both jobs must see the same old pools.
+        room.exchanges.resize(jobs.len(), [[None; SIDE]; 4]);
+        let compute = |(i, edges): (usize, &mut Edges)| around.transfers(jobs[i].place as usize, i, edges);
+        if let Some(pool) = crew().filter(|_| jobs.len() >= FEW) {
+            pool.install(|| room.exchanges.par_iter_mut().enumerate().with_min_len(FEW.div_ceil(6)).for_each(compute));
+        } else {
+            room.exchanges.iter_mut().enumerate().for_each(compute);
+        }
+        around.exchanges = &room.exchanges;
         share(&mut jobs, FEW, |job| job.run(&around));
         room.born.clear();
         for mut job in jobs {
@@ -878,9 +904,9 @@ pub(crate) struct Cell {
 // - Tile (new, moving, pool, rim): a tile's water, pigment, momentum, development and strokes, which cells are wet, still and reached, when each became wet, and what still ones are owed.
 // - Pool, Rim, on_edge: a cell as its neighbour sees it; a tile's edges before a tick; a cell on an edge.
 // - Laws (new, hold, tau): the settings as a tick computes with them. Sender (new, sends): what one cell sends a neighbour.
-// - Job (run): a tile's tick. Around (beside): what every tile of a tick reads. beside, bits, step, across: neighbouring places and cells. settle: a cell dries, fixes and develops.
+// - Job (run): a tile's tick. Edges: directed boundary transfers. Around (beside, transfers): what every tile of a tick reads. beside, bits, step, across: neighbouring places and cells. settle: a cell dries, fixes and develops.
 // - crew: the ticks' threads, one core left free (ETC_INK_THREADS sets their number). share: run work over items on them.
-// - Room (rims, slots, born): a tick's working room, kept for the next.
+// - Room (rims, exchanges, slots, born): a tick's working room, kept for the next.
 // - Area, join: a box of cells, and the box round two.
 // - Water: the sheet's cells: new, spot, area, open (a tile's paper), coverage, cell, mark, wet (a brush lays ink), dry, pixel, totals, bounds, take_changed (what looks different), wet_area, still / resume, renumber, evaporated, tick.
 // - Cell: one cell's ink as the brush sees it.

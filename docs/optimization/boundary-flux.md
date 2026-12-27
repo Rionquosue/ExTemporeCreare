@@ -26,3 +26,11 @@ The candidate wins when $n_e C_{\rm repeat}>C_{\rm barrier}+C_{\rm store}+C_{\rm
 **Tests.** Cross every seam and corner with a narrow diagonal stroke, opposing flows, stationary neighbours, partial tiles and large nearly empty sheets. Assert identical sender order, evaporated totals, changed rectangles and per-tick output.
 
 [Optimization index](README.md) · [Validation protocol](profiling-and-validation.md)
+
+## Engine results
+
+The implementation stores each directed transfer once in the tick workspace. At 8 × 8 cells this costs 32 optional four-float vectors per tile (640 bytes on the test host). Capacity persists after the peak. The gather loop reuses its four-entry buffer, counts earlier senders during insertion and subtracts the zero-filled outgoing lanes in direction order.
+
+In one alternating pass of 15 release replays with three workers against 5de85be, all 3,470 sampled records matched. Summed sheet tick time fell from 54.362 to 50.219 seconds and whole replay time from 113.75 to 109.70 seconds. In a separate three-round comparison, paired median tick savings were 11.6% for mixed, 7.6% for std40 and 7.1% for wet40. Quick40 fluctuated between a small gain and a small regression across runs. These measure host CPU work on fixed workloads. Tablet performance remains unmeasured.
+
+The transport translation test compares live and final pixel values across tile seams. Two reference tests still fail on both builds, moving_lift_leaves_multiple_ink_tracks and pressure_primes_the_visible_front.

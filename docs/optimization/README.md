@@ -1,6 +1,6 @@
 # Wet ink optimization
 
-This is a research plan for `inkflow` at [5de85be](https://github.com/Rionquosue/ExTemporeCreare/commit/5de85be). The equations describe the existing implementation or a proposed experiment as labelled. No proposed speedup has been measured. Start with the [transport model](transport-model.md) and the [measurement protocol](profiling-and-validation.md). See also the [paper model](../inkmodel.md).
+This is a research plan for `inkflow` at [5de85be](https://github.com/Rionquosue/ExTemporeCreare/commit/5de85be). The equations describe the existing implementation or a proposed experiment as labelled. The [boundary transfer experiment](boundary-flux.md#engine-results) now includes measured results. Start with the [transport model](transport-model.md) and the [measurement protocol](profiling-and-validation.md). See also the [paper model](../inkmodel.md).
 
 ## Where to start
 

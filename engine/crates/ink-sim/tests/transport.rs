@@ -182,3 +182,40 @@ fn a_pinned_front_filters_colour_but_allows_water() {
         }
     }
 }
+
+/// The same deposits must settle identically inside a tile and across tile seams.
+/// Different origins also make the final, partly occupied tile a different size.
+#[test]
+fn translating_wet_ink_across_tile_seams_preserves_each_tick() {
+    let mut sheets = [0, 3].map(|offset| {
+        let mut sheet = Sheet::new(49 + offset, 51 + offset, Settings::default());
+        for (n, (x, y)) in [(23.5, 23.5), (25.5, 23.5), (23.5, 25.5), (25.5, 25.5)].into_iter().enumerate() {
+            let sample = Sample {
+                x: x + offset as f64,
+                y: y + offset as f64,
+                radius: 1.5,
+                ..point(x, n as f64)
+            };
+            sheet.push(sample, true, &mut Flat, &TIP);
+        }
+        sheet
+    });
+    for tick in 1..=12 {
+        for sheet in &mut sheets {
+            sheet.advance(15., &mut Flat);
+        }
+        for y in 8..41 {
+            for x in 8..41 {
+                for final_mass in [false, true] {
+                    let (mass, depth, laid, reached) = sheets[0].pixel(x, y, final_mass);
+                    let (other, optical, dab, wet) = sheets[1].pixel(x + 3, y + 3, final_mass);
+                    assert_eq!(
+                        (mass.to_bits(), depth.to_bits(), laid, reached),
+                        (other.to_bits(), optical.to_bits(), dab, wet),
+                        "tick {tick}, ({x}, {y}), final_mass={final_mass}"
+                    );
+                }
+            }
+        }
+    }
+}
