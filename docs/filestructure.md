@@ -100,6 +100,24 @@ EXTEMPORECREARE
 |   |-- planned.md
 |   |-- resume.md
 |   |-- variables.md
+|   |-- optimization/
+|   |   |-- README.md
+|   |   |-- adaptive-timesteps.md
+|   |   |-- analytical-evaporation.md
+|   |   |-- analytical-fixation.md
+|   |   |-- boundary-flux.md
+|   |   |-- cell-classification.md
+|   |   |-- event-scheduling.md
+|   |   |-- fourier-diffusion.md
+|   |   |-- gpu-compute.md
+|   |   |-- implicit-integration.md
+|   |   |-- multigrid.md
+|   |   |-- optical-development.md
+|   |   |-- paper-coefficients.md
+|   |   |-- profiling-and-validation.md
+|   |   |-- simd.md
+|   |   |-- transport-model.md
+|   |   |-- zero-transfer.md
 |   |-- research/
 |   |   |-- adf_study_notes.md
 |   |-- Standardsdocs/
