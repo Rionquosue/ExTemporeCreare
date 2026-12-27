@@ -1149,31 +1149,40 @@ mod wet_front_tests {
                 ..Settings::default()
             },
         );
-        sheet.push(
-            Sample {
-                x: 12.5,
-                y: 12.5,
-                radius: 5.,
-                aspect: 1.,
-                angle: 0.,
-                pressure,
-                flow: 1.,
-                time: 0.,
-            },
-            true,
-            &mut Flat,
-            &[1.; 9216],
-        );
+        // Match the editor's single-tap replay. Pen-down sets the tuft's origin,
+        // and the next reading presses the hairs onto the paper.
+        let tap = Sample {
+            x: 12.5,
+            y: 12.5,
+            radius: 5.,
+            aspect: 1.,
+            angle: 0.,
+            pressure,
+            flow: 1.,
+            time: 0.,
+        };
+        let tip = &[1.; 9216];
+        sheet.push(tap, true, &mut Flat, tip);
+        sheet.push(Sample { time: 8., ..tap }, false, &mut Flat, tip);
+        assert!(sheet.pixel(12, 12, true).1 > 0., "tap must deposit ink at the sampled pixel");
         sheet
     }
     #[test]
     fn pressure_primes_the_visible_front() {
         let early = |pressure| {
             let mut sheet = swatch(pressure, 340.);
+            let primed = sheet.water.cell(12, 12, &sheet.settings, &Flat).hydration;
             sheet.advance(75., &mut Flat);
-            sheet.pixel(12, 12, false).1 / sheet.pixel(12, 12, true).1
+            let depth = sheet.pixel(12, 12, true).1;
+            assert!(depth.is_finite() && depth > 0.);
+            let fraction = sheet.pixel(12, 12, false).1 / depth;
+            assert!((0.0..=1.0).contains(&fraction));
+            (primed, fraction)
         };
-        assert!(early(0.8) > early(0.1));
+        let (firm, visible_firm) = early(0.8);
+        let (light, visible_light) = early(0.1);
+        assert!(firm > light);
+        assert!(visible_firm > visible_light);
     }
     #[test]
     fn development_preserves_load_and_resets_on_drying() {
