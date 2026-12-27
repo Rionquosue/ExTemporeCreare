@@ -450,12 +450,15 @@ fn contact_rows(start: V, end: V, nx: f64, ny: f64, reach: f64, bounds: std::ops
 /// The pixel centre is x + 0.5. The span already includes a rounding margin,
 /// so both endpoints round down after shifting by half a pixel.
 #[inline]
-fn contact_row(start: V, nx: f64, ny: f64, span: f64, y: usize, bounds: std::ops::Range<usize>) -> std::ops::Range<usize> {
-    if !span.is_finite() {
+fn contact_row(start: V, slope: f64, span: f64, y: usize, bounds: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    if !span.is_finite() || (bounds.end | y) > isize::MAX as usize {
         return bounds;
     }
-    let center = start[0] + nx * (y as f64 + 0.5 - start[1]) / ny;
-    bounds.start.max((center - span + 0.5) as usize)..bounds.end.min((center + span + 0.5) as usize)
+    // Signed conversion avoids the cost of a full-range float-to-usize cast.
+    // Clamp negatives before converting to unsigned. Larger endpoints clip to bounds.end.
+    let pixel = |x: f64| (x as isize).max(0) as usize;
+    let center = start[0] + slope * (y as isize as f64 + 0.5 - start[1]);
+    bounds.start.max(pixel(center - span + 0.5))..bounds.end.min(pixel(center + span + 0.5))
 }
 
 impl Sheet {
@@ -649,13 +652,14 @@ impl Sheet {
                     } else {
                         y0..y1
                     };
-                    let span = if ny.abs() > 1e-5 && m.gap_loss > 0. {
-                        reach / ny.abs()
+                    // The horizontal displacement per row is constant for this sweep.
+                    let (slope, span) = if ny.abs() > 1e-5 && m.gap_loss > 0. {
+                        (nx / ny, reach / ny.abs())
                     } else {
-                        f64::INFINITY
+                        (0., f64::INFINITY)
                     };
                     for yy in rows {
-                        for xx in contact_row(start, nx, ny, span, yy, x0..x1) {
+                        for xx in contact_row(start, slope, span, yy, x0..x1) {
                             // A spot that has all the ink this speed leaves takes no more.
                             if self.water.coverage(xx, yy, self.stroke).is_some_and(|c| c as f64 > film_load - 0.03) {
                                 continue;
@@ -745,7 +749,7 @@ mod tests {
                 for width in [0.001, 0.5, 2.25, 12.] {
                     let span = if ny.abs() > 1e-5 { (width + 0.6) / ny.abs() } else { f64::INFINITY };
                     for y in 0..33 {
-                        let row = contact_row(start, nx, ny, span, y, 2..31);
+                        let row = contact_row(start, nx / ny, span, y, 2..31);
                         removed += 29 - row.len();
                         for x in 2..31 {
                             let dx = x as f64 + 0.5 - start[0];
@@ -762,6 +766,17 @@ mod tests {
     }
 
     #[test]
+    fn row_indices_clip_at_signed_and_canvas_edges() {
+        let start = [0.5, 0.5, 0.];
+        assert_eq!(contact_row(start, -1., 3.25, 1, 0..9), 0..3);
+        assert_eq!(contact_row(start, 1., 3.25, 7, 0..9), 4..9);
+        assert_eq!(contact_row(start, 0., f64::INFINITY, 0, 2..8), 2..8);
+        let large = isize::MAX as usize + 1;
+        assert_eq!(contact_row(start, 1., 1., large, 2..8), 2..8);
+        assert_eq!(contact_row(start, 1., 1., 0, 2..large), 2..large);
+    }
+
+    #[test]
     fn tapered_bounds_keep_every_pixel_that_can_pass_the_mask() {
         // Compare to an exhaustive scan using the untrimmed contact formula.
         for angle in [0_f64, 1e-6, 1.01e-5, 0.2, 0.78, 1.57, 2.8, 3.14, 4.71, 5.6] {
@@ -775,7 +790,7 @@ mod tests {
                     let rows = contact_rows(start, end, nx, ny, reach, 0..23);
                     let span = if ny.abs() > 1e-5 { reach / ny.abs() } else { f64::INFINITY };
                     for y in 0..23 {
-                        let row = contact_row(start, nx, ny, span, y, 0..25);
+                        let row = contact_row(start, nx / ny, span, y, 0..25);
                         for x in 0..25 {
                             let dx = x as f64 + 0.5 - start[0];
                             let dy = y as f64 + 0.5 - start[1];
