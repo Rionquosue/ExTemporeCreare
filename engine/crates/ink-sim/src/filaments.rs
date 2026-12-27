@@ -416,6 +416,18 @@ impl Brush {
     }
 }
 
+/// Intersect a segment's original rectangle with the strip that can touch this row.
+/// Positive contact requires |nx * dy - ny * dx| < half + 0.5. The taper never
+/// exceeds the full width. Keep the rectangle's extra 0.1 px and round outwards.
+#[inline]
+fn contact_row(start: V, nx: f64, ny: f64, span: f64, y: usize, bounds: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    if !span.is_finite() {
+        return bounds;
+    }
+    let center = start[0] + nx * (y as f64 + 0.5 - start[1]) / ny;
+    bounds.start.max((center - span) as usize)..bounds.end.min((center + span).ceil() as usize)
+}
+
 impl Sheet {
     /// Hair `i` springs off the paper and throws its tip ink ahead along the stroke: mostly
     /// fine drops, now and then a heavy one with satellites, stretched along the flight, or a
@@ -598,8 +610,15 @@ impl Sheet {
                     let y0 = (start[1].min(end[1]) - pad) as usize;
                     let x1 = ((start[0].max(end[0]) + pad).ceil() as usize).min(self.width);
                     let y1 = ((start[1].max(end[1]) + pad).ceil() as usize).min(self.height);
+                    // Avoid dividing by a nearly horizontal slope. Nonpositive gap loss
+                    // does not imply the lateral bound, so keep the full scan there too.
+                    let span = if ny.abs() > 1e-5 && m.gap_loss > 0. {
+                        pad / ny.abs()
+                    } else {
+                        f64::INFINITY
+                    };
                     for yy in y0..y1 {
-                        for xx in x0..x1 {
+                        for xx in contact_row(start, nx, ny, span, yy, x0..x1) {
                             // A spot that has all the ink this speed leaves takes no more.
                             if self.water.coverage(xx, yy, self.stroke).is_some_and(|c| c as f64 > film_load - 0.03) {
                                 continue;
@@ -680,6 +699,31 @@ impl Sheet {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn contact_rows_cover_every_possible_hit_in_the_original_rectangle() {
+        let mut removed = 0;
+        for start in [[-3.25, 1.5, 0.], [16.5, 15.5, 0.], [31.99, 32.001, 0.]] {
+            for angle in [0_f64, 1e-6, 1.01e-5, 0.2, 0.78, 1.57, 2.8, 3.14, 4.71, 5.6] {
+                let (ny, nx) = angle.sin_cos();
+                for width in [0.001, 0.5, 2.25, 12.] {
+                    let span = if ny.abs() > 1e-5 { (width + 0.6) / ny.abs() } else { f64::INFINITY };
+                    for y in 0..33 {
+                        let row = contact_row(start, nx, ny, span, y, 2..31);
+                        removed += 29 - row.len();
+                        for x in 2..31 {
+                            let dx = x as f64 + 0.5 - start[0];
+                            let dy = y as f64 + 0.5 - start[1];
+                            if (nx * dy - ny * dx).abs() < width + 0.5 {
+                                assert!(row.contains(&x), "missed ({x}, {y}) at {angle} rad, width {width}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(removed > 0);
+    }
+
     #[test]
     fn wet_flick_sheds_ink_only_at_speed() {
         for dt in [1., 12.] {
@@ -869,6 +913,7 @@ mod tests {
 // - Rod: one hair (nodes, stiffness, split, gone: lifted by a frayed tuft); Rod::new, integrate.
 // - Brush::gather_tufts: hairs clump and split as the tuft unloads. Brush::solve_rods: per-hair bend and outward flare.
 // - Sheet::throw: a hair springing off the paper flings drops, satellites or a thread (timed as strands.splatter). Sheet::drop: one of them inked.
+// - contact_row: conservative horizontal bounds for one row of a swept segment.
 // - trace_filaments is timed as strands.trace (crate::profile).
 // - Sheet::trace_filaments: the hairs' contacts painted into the sheet, swept or only at the stamps due (spacing); dry or starved hairs open paper-fixed lanes, and dry ones miss the hollows of sized paper (tooth).
 // - tests: flick shedding, lift tracks, bundle loading and bending, reservoirs.
