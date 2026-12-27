@@ -457,8 +457,10 @@ fn contact_row(start: V, slope: f64, span: f64, y: usize, bounds: std::ops::Rang
     // Signed conversion avoids the cost of a full-range float-to-usize cast.
     // Clamp negatives before converting to unsigned. Larger endpoints clip to bounds.end.
     let pixel = |x: f64| (x as isize).max(0) as usize;
-    let center = start[0] + slope * (y as isize as f64 + 0.5 - start[1]);
-    bounds.start.max(pixel(center - span + 0.5))..bounds.end.min(pixel(center + span + 0.5))
+    // Shift both fixed strip edges by the same amount on each row. Keep the
+    // half-pixel adjustment with the edges so it is computed once per sweep.
+    let offset = slope * (y as isize as f64 + 0.5 - start[1]);
+    bounds.start.max(pixel((start[0] - span + 0.5) + offset))..bounds.end.min(pixel((start[0] + span + 0.5) + offset))
 }
 
 impl Sheet {
@@ -570,6 +572,9 @@ impl Sheet {
         let light = (1. - q.pressure / 0.6).clamp(0., 1.);
         let spent = (self.brush.spent - 0.25).clamp(0., 1.);
         let dryness = m.dry_brush * (0.62 * rush + 0.15 * light + 0.75 * spent) / self.settings.load.max(0.1).sqrt();
+        // Only the middle noise term varies along a lane. Cache the other
+        // two for this pose, checking the full lane number on collisions.
+        let mut lanes = [None; 128];
         let inset = contact_inset(pitch, m.gap_loss);
         let cutoff = CUTOFF * q.flow * pitch.min(1.);
         // Lower fibres touch the paper before upper fibres can take
@@ -701,8 +706,19 @@ impl Sheet {
                             let lane = ((side + offset / (q.r * q.aspect)) * 42.).floor() as i64;
                             let dry = if dryness > 0.02 {
                                 let place = along_stroke + (px * q.sn - py * q.cs) / unit;
-                                let tuft = noise(lane as f64 / 9. + 300., stroke);
-                                let film = 0.30 * noise(0.5, lane + stroke * 512) + 0.40 * noise(place / 60. + (lane % 17) as f64 * 0.37, lane + stroke * 512 + 77) + 0.30 * tuft;
+                                let slot = &mut lanes[lane as usize % lanes.len()];
+                                let (base, tuft) = match *slot {
+                                    Some((key, values)) if key == lane => values,
+                                    _ => {
+                                        let values = (
+                                            0.30 * noise(0.5, lane + stroke * 512),
+                                            0.30 * noise(lane as f64 / 9. + 300., stroke),
+                                        );
+                                        *slot = Some((lane, values));
+                                        values
+                                    }
+                                };
+                                let film = base + 0.40 * noise(place / 60. + (lane % 17) as f64 * 0.37, lane + stroke * 512 + 77) + tuft;
                                 m.tooth * dryness.min(1.) + 3.0 * ((dryness - (film - 0.5) * 1.7 - 0.5) * 5.).clamp(0., 1.) - full
                             } else {
                                 -full
