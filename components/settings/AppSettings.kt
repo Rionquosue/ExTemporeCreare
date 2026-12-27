@@ -65,6 +65,8 @@ class AppSettings(context: Context) {
     var saveFolder by kept({ getString("saveFolder", null) }) { putString("saveFolder", it) }
     var exportFolder by kept({ getString("exportFolder", null) }) { putString("exportFolder", it) }
 
+    var hybridInk by kept({ getBoolean("hybridInk", false) }) { putBoolean("hybridInk", it) }
+
     var canvasQuality by choice("canvasQuality", CanvasQuality.SHARP)
 
     /** The most memory undo steps may keep, in percent of the device's own ([UNDO_SHARES]), so it suits whichever device this is. */
@@ -107,6 +109,6 @@ class AppSettings(context: Context) {
 // - AppSettings(context): the global settings, kept in the preferences as Compose state.
 // - fingerUse, penButton, eraserEnd, twistTurn, tapUndo, pressureCurve: pen and touch.
 // - interfaceSize, workspaceColour, keepScreenOn: the interface. recoveryMinutes, saveFolder, exportFolder: files and recovery.
-// - canvasQuality, undoShare: performance. debugReadout: the debug readout.
+// - hybridInk, canvasQuality, undoShare: performance. debugReadout: the debug readout.
 // - kept(read, write), choice(key, default): a setting as state saved when changed; an enum setting.
 // - FILE: "app-settings". RECOVERY_MINUTES: the intervals offered. UNDO_SHARES, UNDO_SHARE: the undo memory's range, 5–50 % of the device's, and the automatic 25 %.

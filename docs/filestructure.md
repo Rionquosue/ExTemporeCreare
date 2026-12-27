@@ -55,6 +55,7 @@ EXTEMPORECREARE
 |   |-- engine/
 |   |   |-- EngineBoards.kt
 |   |   |-- EngineBridge.kt
+|   |   |-- InkCompute.kt
 |   |   |-- EngineFiles.kt
 |   |   |-- EnginePresets.kt
 |   |   |-- UriReplace.kt

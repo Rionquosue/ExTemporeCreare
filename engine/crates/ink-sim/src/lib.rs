@@ -5,7 +5,7 @@ pub mod field;
 pub mod paper;
 pub mod profile;
 mod water;
-pub use water::{Area, join, share};
+pub use water::{Area, join, share, set_hybrid_ink};
 use water::Water;
 use filaments::{Contact, Pose};
 pub const MAX_BRISTLES: usize = 512;

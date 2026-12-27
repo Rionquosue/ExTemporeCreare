@@ -13,6 +13,7 @@ name = "etcbridge"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+etc-ink = { path = "../ink-sim" }
 vectorcraft-engine = { workspace = true, features = ["bundled-fonts", "heif"] }
 vectorcraft-tools = { workspace = true }
 vectorcraft-doc = { workspace = true }

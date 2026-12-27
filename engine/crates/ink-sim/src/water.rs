@@ -10,6 +10,9 @@ use crate::{Paper, Settings};
 use rayon::prelude::*;
 use std::sync::{Arc, OnceLock};
 
+mod hybrid;
+pub use hybrid::set_hybrid_ink;
+
 /// Side of a tile and its cells.
 const SIDE: usize = 8;
 const CELLS: usize = SIDE * SIDE;
@@ -263,9 +266,15 @@ impl<'a> Around<'a> {
     /// Direction d crosses from this rim into the opposite edge of its neighbour.
     fn transfers(&self, place: usize, slot: usize, edges: &mut Edges) {
         *edges = [[None; SIDE]; 4];
+        self.each_edge(place, slot, |d, k, sender, receiver, dst, to| {
+            edges[d][k] = sender.sends(d, receiver, dst, to, &self.s);
+        });
+    }
+
+    fn each_edge(&self, place: usize, slot: usize, mut visit: impl FnMut(usize, usize, Sender, &Pool, &Fibres, usize)) {
         let Some(f) = self.fibres[place].as_deref() else { return };
         let rim = &self.rims[slot];
-        for (d, edge) in edges.iter_mut().enumerate() {
+        for d in 0..4 {
             let Some((other, dst)) = self.beside(place, d) else { continue };
             for k in bits(u64::from(rim.moving[d])) {
                 let pool = rim.pools[d][k];
@@ -273,7 +282,7 @@ impl<'a> Around<'a> {
                 if pool.w < SENDS || dst.inside >> to & 1 == 0 {
                     continue;
                 }
-                edge[k] = Sender::new(pool, f, on_edge(d, k)).sends(d, &other.pools[d ^ 1][k], dst, to, &self.s);
+                visit(d, k, Sender::new(pool, f, on_edge(d, k)), &other.pools[d ^ 1][k], dst, to);
             }
         }
     }
@@ -837,7 +846,9 @@ impl Water {
         // Freeze each directed transfer once. Both jobs must see the same old pools.
         room.exchanges.resize(jobs.len(), [[None; SIDE]; 4]);
         let compute = |(i, edges): (usize, &mut Edges)| around.transfers(jobs[i].place as usize, i, edges);
-        if let Some(pool) = crew().filter(|_| jobs.len() >= FEW) {
+        if hybrid::exchange(&around, &jobs, &mut room.exchanges) {
+            // The whole batch passed. A rejected batch is overwritten in full below.
+        } else if let Some(pool) = crew().filter(|_| jobs.len() >= FEW) {
             pool.install(|| room.exchanges.par_iter_mut().enumerate().with_min_len(FEW.div_ceil(6)).for_each(compute));
         } else {
             room.exchanges.iter_mut().enumerate().for_each(compute);

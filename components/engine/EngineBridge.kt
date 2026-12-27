@@ -243,6 +243,14 @@ class EngineBridge : AutoCloseable {
         /** Set the folder the built-in preset libraries are read from (once, at start). */
         fun setPresetsRoot(path: String) = nativeSetPresetsRoot(path)
 
+        fun setHybridInk(enabled: Boolean) {
+            nativeHybridInk(enabled)
+            if (!enabled) InkCompute.release()
+        }
+
+        @JvmStatic private external fun nativeHybridInk(enabled: Boolean)
+        @JvmStatic private fun transferInk(rows: FloatArray): Boolean = InkCompute.transfer(rows)
+
         @JvmStatic private external fun nativeCreate(): Long
         @JvmStatic private external fun nativeDestroy(handle: Long)
         @JvmStatic private external fun nativeSetPresetsRoot(path: String)
@@ -327,4 +335,5 @@ class EngineBridge : AutoCloseable {
 // - setPresetsRoot(path): set the built-in presets folder.
 // - boardNew, boardRead, boardWrite, boardLinks, boardRelink, boardFindMissing: reference boards (.etcr) on file paths;
 //   read and write take the folder embedded images are kept in.
+// - setHybridInk, nativeHybridInk, transferInk: opt-in wet ink boundary compute.
 // - nativeCreate, nativeDestroy, nativeSetPresetsRoot, nativeExecute, nativePointer, nativeSelectTool, nativeToolOptions, nativeSetToolOption, nativeState, nativeOverlays, nativeNewDocument, nativeDocuments, nativeView, nativeSetView, nativeSetHistoryBudget, nativeLayers, nativePaintDefaults, nativeSetPaintDefaults, nativePaint* (Begin, Add, Pixels, Step, End, Cancel), nativeOpen, nativeSave, nativeSaveFinish, nativeValidate, nativeBoard*, nativeRender, nativeThumbnail, nativeMark, nativeChangedSinceMark, nativeSetImageBudget, nativeTrimImages: the JNI functions in engine/crates/bridge/src/jni_exports.rs.

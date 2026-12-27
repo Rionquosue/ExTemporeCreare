@@ -63,6 +63,7 @@ import com.extemporecreare.app.components.settings.PenButton
 import com.extemporecreare.app.components.settings.TwistTurn
 import com.extemporecreare.app.components.settings.WorkspaceColour
 import com.extemporecreare.app.components.storage.DeviceMemory
+import com.extemporecreare.app.components.engine.EngineBridge
 import com.extemporecreare.app.components.storage.TempFiles
 import com.extemporecreare.app.ui.editor.EditorState
 import com.extemporecreare.app.ui.theme.EtcColors
@@ -270,6 +271,14 @@ private fun PerformanceSettings(state: EditorState) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     PageChoice("Canvas quality", CanvasQuality.entries.map { it to it.label }, s.canvasQuality, "How finely the artwork is shown on screen. Files and exports are always full quality.") { s.canvasQuality = it }
+    PageLine()
+    PageSwitch(
+        "Hybrid CPU/GPU ink (experimental)", s.hybridInk,
+        "Use the GPU for wet ink transfers between tiles. Uses the CPU if GPU compute is unavailable.",
+    ) {
+        s.hybridInk = it
+        EngineBridge.setHybridInk(it)
+    }
     PageLine()
     val total = remember { DeviceMemory.total(context) }
     PageSlider(

@@ -12,6 +12,38 @@ use jni::sys::{jboolean, jdouble, jint, jlong, jstring};
 
 use crate::{boards, calls, colors, documents, files, paint, panels, sessions};
 
+/// Keep a class reference for ticks running on native workers without an app class loader.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_extemporecreare_app_components_engine_EngineBridge_nativeHybridInk(
+    env: JNIEnv, class: JClass, enabled: jboolean,
+) {
+    if enabled == 0 {
+        etc_ink::set_hybrid_ink(None);
+        return;
+    }
+    let (Ok(vm), Ok(class)) = (env.get_java_vm(), env.new_global_ref(class)) else {
+        let _ = env.exception_clear();
+        etc_ink::set_hybrid_ink(None);
+        return;
+    };
+    etc_ink::set_hybrid_ink(Some(std::sync::Arc::new(move |rows| {
+        let Ok(mut env) = vm.attach_current_thread() else { return false };
+        let result = env.with_local_frame(4, |env| -> jni::errors::Result<bool> {
+            let array = env.new_float_array(rows.len() as i32)?;
+            env.set_float_array_region(&array, 0, rows)?;
+            let ok = env.call_static_method(&class, "transferInk", "([F)Z", &[(&array).into()])?.z()?;
+            if ok {
+                env.get_float_array_region(&array, 0, rows)?;
+            }
+            Ok(ok)
+        });
+        if result.is_err() {
+            let _ = env.exception_clear();
+        }
+        result.unwrap_or(false)
+    })));
+}
+
 /// A Java string as Rust text (empty when it can't be read).
 fn text(env: &mut JNIEnv, s: &JString) -> String {
     env.get_string(s).map(Into::into).unwrap_or_default()

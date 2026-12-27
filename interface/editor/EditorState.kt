@@ -211,6 +211,7 @@ class EditorState(private val context: Context) {
         EngineBridge.setPresetsRoot(EnginePresets.install(context).path)
         limitUndo()
         EngineBridge.setImageBudget(DeviceMemory.images(context))
+        EngineBridge.setHybridInk(settings.hybridInk)
         val folder = java.io.File(context.filesDir, RECOVERY_FOLDER).apply { mkdirs() }
         show(EngineAnswer(engine.execute("prefs.set", JSONObject().put("values", JSONObject().put("recoveryFolder", folder.path).put("autosaveRecovery", true)).toString())).error)
         recoverInterrupted()
