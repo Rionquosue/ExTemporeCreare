@@ -2,6 +2,16 @@
 
 **Reference.** Use an unchanged `inkflow` checkout at 5de85be with the same compiler, target, release options, input clock, paper seeds and thread count as each variant. The Rust engine and Android editor answer different questions.
 
+## Fixed host replay
+
+From `engine/`, run the bridge example against the current checkout. Use a fresh output directory for each revision.
+
+```sh
+ETC_INK_THREADS=3 cargo run --locked --release -p etc-bridge --example inkflow_replay -- target/replay-baseline
+```
+
+Omit case names for all 15 cases, or append names such as `quick40 wet40 mixed` after the directory. Compare each case’s `.txt` records in order across revisions, excluding lines starting with `#` (encoded sizes). The `.times` files contain host timings. The harness checks thumbnail consistency internally. Cross-revision comparisons are separate. Matching sampled outputs alone cannot establish identical simulation state.
+
 ## Previous observations
 
 Median accumulated engine section times in seconds for three successive two-second wave strokes in each document, at default zoom on a 2560 × 1600 API 35 x86-64 emulator with software graphics.
